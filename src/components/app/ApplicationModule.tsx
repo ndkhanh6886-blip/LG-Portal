@@ -96,16 +96,19 @@ export function ApplicationModule() {
   const [tickets, setTickets] = useState<TicketRow[]>([]);
   const [demoDefs, setDemoDefs] = useState<StepDef[]>([]);
   const [incidentDefs, setIncidentDefs] = useState<StepDef[]>([]);
+  const [installationDefs, setInstallationDefs] = useState<StepDef[]>([]);
   const [feasibilities, setFeasibilities] = useState<FeasibilityRow[]>([]);
 
   const [selectedTicketId, setSelectedTicketId] = useState("");
 
   // Create ticket form
+  const [serviceType, setServiceType] = useState<"INSTALLATION_TRAINING" | "INCIDENT_6_STEPS">("INSTALLATION_TRAINING");
   const [partnerId, setPartnerId] = useState("");
   const [demoProdId, setDemoProdId] = useState("");
   const [serialNo, setSerialNo] = useState("");
   const [returnDue, setReturnDue] = useState("");
   const [summary, setSummary] = useState("");
+  const [detailNote, setDetailNote] = useState("");
 
   // Stage-gate form
   const [gateNotes, setGateNotes] = useState("");
@@ -144,6 +147,7 @@ export function ApplicationModule() {
       setTickets(tData.items ?? []);
       setDemoDefs(tData.demoStepDefinitions ?? []);
       setIncidentDefs(tData.incidentStepDefinitions ?? []);
+      setInstallationDefs(tData.installationStepDefinitions ?? []);
       setFeasibilities(fData.items ?? []);
       if (cData.items?.[0]) setPartnerId((prev) => prev || cData.items[0].id);
       if (rData.items?.[0]) setRdId((prev) => prev || rData.items[0].id);
@@ -166,7 +170,12 @@ export function ApplicationModule() {
 
   const activeTicket =
     filteredTickets.find((t) => t.id === selectedTicketId) ?? filteredTickets[0] ?? null;
-  const activeDefs = activeTicket?.ticketType === "DEMO_6_STEPS" ? demoDefs : incidentDefs;
+  const activeDefs =
+    activeTicket?.ticketType === "DEMO_6_STEPS"
+      ? demoDefs
+      : activeTicket?.ticketType === "INSTALLATION_TRAINING"
+        ? installationDefs
+        : incidentDefs;
   const nextStepNo = activeTicket ? activeTicket.currentStep + 1 : 1;
   const nextStepRow = activeTicket?.steps.find((s) => s.stepNo === nextStepNo) ?? null;
   const nextStepDef = activeDefs.find((d) => d.stepNo === nextStepNo) ?? null;
@@ -310,45 +319,236 @@ export function ApplicationModule() {
           <form
             onSubmit={(e) => {
               e.preventDefault();
+              const resolvedType = subTab === "demo" ? "DEMO_6_STEPS" : serviceType;
+              const combinedSummaryParts: string[] = [];
+              if (resolvedType === "INSTALLATION_TRAINING" && returnDue) {
+                combinedSummaryParts.push(`Ngày dự kiến lắp đặt: ${returnDue}`);
+              }
+              if (summary.trim()) {
+                combinedSummaryParts.push(
+                  resolvedType === "INCIDENT_6_STEPS"
+                    ? `Hiện tượng lỗi: ${summary.trim()}`
+                    : resolvedType === "INSTALLATION_TRAINING"
+                      ? `Địa điểm / Đào tạo: ${summary.trim()}`
+                      : summary.trim()
+                );
+              }
+              if (detailNote.trim()) {
+                combinedSummaryParts.push(
+                  resolvedType === "INCIDENT_6_STEPS"
+                    ? `Yêu cầu KH: ${detailNote.trim()}`
+                    : `Yêu cầu mặt bằng / Ghi chú: ${detailNote.trim()}`
+                );
+              }
+              const typeLabel =
+                resolvedType === "DEMO_6_STEPS"
+                  ? "Demo sản phẩm"
+                  : resolvedType === "INSTALLATION_TRAINING"
+                    ? "Lắp đặt & Đào tạo vận hành"
+                    : "Xử lý sự cố";
               void apiPost(
                 "/api/app/tickets",
                 {
-                  ticketType: subTab === "demo" ? "DEMO_6_STEPS" : "INCIDENT_6_STEPS",
+                  ticketType: resolvedType,
                   partnerId,
                   demoProductId: demoProdId || null,
-                  deviceSerialNo: serialNo || null,
-                  demoReturnDueDate: subTab === "demo" && returnDue ? returnDue : null,
-                  reportSummary: summary || null,
+                  deviceSerialNo: serialNo.trim() || null,
+                  demoReturnDueDate: resolvedType === "DEMO_6_STEPS" && returnDue ? returnDue : null,
+                  reportSummary: combinedSummaryParts.join(" | ") || null,
                 },
-                `Đã khởi tạo phiếu ${subTab === "demo" ? "Demo sản phẩm" : "Xử lý sự cố"} (Bước 1/6).`
+                `Đã khởi tạo phiếu ${typeLabel} (Bước 1/6).`
               );
               setSerialNo("");
+              setReturnDue("");
               setSummary("");
+              setDetailNote("");
             }}
-            className="grid gap-2 rounded-xl border border-[#dce3d5] bg-white p-3.5 md:grid-cols-6"
+            className="space-y-3 rounded-xl border border-[#dce3d5] bg-white p-3.5"
           >
-            <select value={partnerId} onChange={(e) => setPartnerId(e.target.value)} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs">
-              <option value="">-- Khách hàng --</option>
-              {customers.map((c) => (
-                <option key={c.id} value={c.id}>{c.code} — {c.name}</option>
-              ))}
-            </select>
-            <select value={demoProdId} onChange={(e) => setDemoProdId(e.target.value)} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs">
-              <option value="">-- Thiết bị --</option>
-              {products.map((p) => (
-                <option key={p.id} value={p.id}>{p.sku} — {p.name}</option>
-              ))}
-            </select>
-            <input value={serialNo} onChange={(e) => setSerialNo(e.target.value)} placeholder="Số Serial máy" className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs uppercase" />
-            {subTab === "demo" ? (
-              <input type="date" value={returnDue} onChange={(e) => setReturnDue(e.target.value)} title="Hạn thu hồi máy Demo" className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs" />
-            ) : (
-              <input value={summary} onChange={(e) => setSummary(e.target.value)} placeholder="Hiện tượng lỗi..." className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs" />
+            <div className={`grid gap-2.5 ${subTab === "demo" ? "md:grid-cols-6" : "md:grid-cols-4"}`}>
+              {subTab === "incident" && (
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-[#526071]">
+                    Loại phiếu dịch vụ*
+                  </label>
+                  <select
+                    value={serviceType}
+                    onChange={(e) =>
+                      setServiceType(e.target.value as "INSTALLATION_TRAINING" | "INCIDENT_6_STEPS")
+                    }
+                    className="w-full rounded-md border border-[#3e5629]/50 bg-[#f8faf6] px-2 py-1.5 text-xs font-semibold text-[#3e5629]"
+                  >
+                    <option value="INSTALLATION_TRAINING">Lắp đặt & Đào tạo (IQ/OQ/PQ)</option>
+                    <option value="INCIDENT_6_STEPS">Xử lý Sự cố / Bảo hành</option>
+                  </select>
+                </div>
+              )}
+
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold text-[#526071]">
+                  Khách hàng*
+                </label>
+                <select
+                  value={partnerId}
+                  onChange={(e) => setPartnerId(e.target.value)}
+                  className="w-full rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs"
+                >
+                  <option value="">-- Khách hàng --</option>
+                  {customers.map((c) => (
+                    <option key={c.id} value={c.id}>{c.code} — {c.name}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold text-[#526071]">
+                  {subTab === "demo"
+                    ? "Thiết bị Demo"
+                    : serviceType === "INSTALLATION_TRAINING"
+                      ? "Thiết bị lắp đặt"
+                      : "Thiết bị gặp sự cố"}
+                </label>
+                <select
+                  value={demoProdId}
+                  onChange={(e) => setDemoProdId(e.target.value)}
+                  className="w-full rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs"
+                >
+                  <option value="">-- Chọn thiết bị --</option>
+                  {products.map((p) => (
+                    <option key={p.id} value={p.id}>{p.sku} — {p.name}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold text-[#526071]">
+                  Số Serial máy
+                </label>
+                <input
+                  value={serialNo}
+                  onChange={(e) => setSerialNo(e.target.value)}
+                  placeholder="VD: SN-PCR96-2612-001"
+                  className="w-full rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs uppercase"
+                />
+              </div>
+
+              {subTab === "demo" && (
+                <>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-[#526071]">
+                      Hạn thu hồi máy Demo
+                    </label>
+                    <input
+                      type="date"
+                      value={returnDue}
+                      onChange={(e) => setReturnDue(e.target.value)}
+                      title="Hạn thu hồi máy Demo"
+                      className="w-full rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-[#526071]">
+                      Yêu cầu KH / Mục tiêu Demo
+                    </label>
+                    <input
+                      value={summary}
+                      onChange={(e) => setSummary(e.target.value)}
+                      placeholder="Nhu cầu chạy mẫu, kỳ vọng kỹ thuật..."
+                      className="w-full rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div className="flex items-end">
+                    <button
+                      type="submit"
+                      disabled={submitting || !partnerId}
+                      className="inline-flex w-full items-center justify-center gap-1 rounded-md bg-[#3e5629] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#2f431f]"
+                    >
+                      <Plus className="h-3.5 w-3.5" /> Đề xuất Demo (B1)
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+
+            {subTab === "incident" && (
+              <div className="grid gap-2.5 md:grid-cols-4">
+                {serviceType === "INSTALLATION_TRAINING" ? (
+                  <>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-[#526071]">
+                        Ngày lắp đặt dự kiến
+                      </label>
+                      <input
+                        type="date"
+                        value={returnDue}
+                        onChange={(e) => setReturnDue(e.target.value)}
+                        className="w-full rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-[#526071]">
+                        Phòng Lab / Số người đào tạo
+                      </label>
+                      <input
+                        value={summary}
+                        onChange={(e) => setSummary(e.target.value)}
+                        placeholder="VD: Khoa SHPT tầng 3 — đào tạo 4 KTV"
+                        className="w-full rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-[#526071]">
+                        Yêu cầu mặt bằng / Nguồn điện / Ghi chú
+                      </label>
+                      <input
+                        value={detailNote}
+                        onChange={(e) => setDetailNote(e.target.value)}
+                        placeholder="VD: Nguồn 220V ổn áp, UPS, cần chạy mẫu thử PQ..."
+                        className="w-full rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs"
+                      />
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="md:col-span-2">
+                      <label className="mb-1 block text-[11px] font-semibold text-[#526071]">
+                        Hiện tượng lỗi / Mức độ ảnh hưởng
+                      </label>
+                      <input
+                        value={summary}
+                        onChange={(e) => setSummary(e.target.value)}
+                        placeholder="VD: Nắp nhiệt không lên 105°C, báo mã lỗi E04..."
+                        className="w-full rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-[#526071]">
+                        Yêu cầu xử lý của khách hàng
+                      </label>
+                      <input
+                        value={detailNote}
+                        onChange={(e) => setDetailNote(e.target.value)}
+                        placeholder="VD: Khẩn — cần KTV xuống trong 24h..."
+                        className="w-full rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs"
+                      />
+                    </div>
+                  </>
+                )}
+
+                <div className="flex items-end">
+                  <button
+                    type="submit"
+                    disabled={submitting || !partnerId}
+                    className="inline-flex w-full items-center justify-center gap-1 rounded-md bg-[#3e5629] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#2f431f]"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    {serviceType === "INSTALLATION_TRAINING"
+                      ? "Đề xuất Lắp đặt (B1)"
+                      : "Tiếp nhận Sự cố (B1)"}
+                  </button>
+                </div>
+              </div>
             )}
-            <input value={summary} onChange={(e) => setSummary(e.target.value)} placeholder="Yêu cầu khách hàng / Mục tiêu..." className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs" />
-            <button type="submit" disabled={submitting || !partnerId} className="inline-flex items-center justify-center gap-1 rounded-md bg-[#3e5629] px-3 py-1.5 text-xs font-semibold text-white">
-              <Plus className="h-3.5 w-3.5" /> Đề xuất (B1)
-            </button>
           </form>
 
           {/* 2-Column Stage-Gate Workbench (same rigor as R&D ISO 13485) */}
@@ -368,8 +568,20 @@ export function ApplicationModule() {
                       : "border-[#eef2ea] hover:bg-[#f8faf6]"
                   }`}
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="font-mono font-bold text-[#3e5629]">{t.code}</span>
+                  <div className="flex items-center justify-between gap-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono font-bold text-[#3e5629]">{t.code}</span>
+                      {t.ticketType === "INSTALLATION_TRAINING" && (
+                        <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[9px] font-bold text-emerald-800">
+                          Lắp đặt
+                        </span>
+                      )}
+                      {t.ticketType === "INCIDENT_6_STEPS" && (
+                        <span className="rounded bg-red-100 px-1.5 py-0.5 text-[9px] font-bold text-red-700">
+                          Sự cố
+                        </span>
+                      )}
+                    </div>
                     <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-semibold">
                       B{t.currentStep}/6
                     </span>
@@ -391,10 +603,20 @@ export function ApplicationModule() {
               ) : (
                 <>
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#eef2ea] pb-2">
-                    <div>
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="font-mono text-xs font-bold text-[#3e5629]">
                         {activeTicket.code}
-                      </span>{" "}
+                      </span>
+                      {activeTicket.ticketType === "INSTALLATION_TRAINING" && (
+                        <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                          Lắp đặt & Đào tạo (IQ/OQ/PQ)
+                        </span>
+                      )}
+                      {activeTicket.ticketType === "INCIDENT_6_STEPS" && (
+                        <span className="rounded-full bg-red-100 px-2 py-0.5 text-[10px] font-bold text-red-700">
+                          Xử lý Sự cố / Bảo hành
+                        </span>
+                      )}
                       <span className="text-sm font-bold">{activeTicket.partnerName}</span>
                     </div>
                     <span className="rounded-full bg-[#f4f7f1] px-2.5 py-0.5 text-[11px] font-semibold text-[#3e5629]">
