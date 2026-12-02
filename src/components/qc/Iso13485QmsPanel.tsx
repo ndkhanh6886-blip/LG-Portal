@@ -20,6 +20,7 @@ interface ProductOpt {
   id: string;
   sku: string;
   name: string;
+  itemGroup?: string;
 }
 
 interface IqcRow {
@@ -249,7 +250,9 @@ export function Iso13485QmsPanel({ mode }: { mode: Iso13485Mode }) {
       setCalList(cData.items ?? []);
       setNcrList(nData.items ?? []);
       setDocList(dData.items ?? []);
-      if (pData.items?.[0]) setIqcProdId((prev) => prev || pData.items[0].id);
+      const allProds = (pData.items ?? []) as ProductOpt[];
+      const firstNvl = allProds.find((p) => p.itemGroup === "NVL" || p.itemGroup === "OEM") ?? allProds[0];
+      if (firstNvl) setIqcProdId((prev) => prev || firstNvl.id);
     } catch {
       setError("Không thể tải dữ liệu QMS ISO 13485.");
     }
@@ -354,29 +357,73 @@ export function Iso13485QmsPanel({ mode }: { mode: Iso13485Mode }) {
               setIqcLot("");
               setIqcNotes("");
             }}
-            className="grid gap-2 rounded-xl border border-[#dce3d5] bg-white p-3.5 md:grid-cols-6"
+            className="grid items-end gap-2 rounded-xl border border-[#dce3d5] bg-white p-3.5 md:grid-cols-6"
           >
-            <select value={iqcProdId} onChange={(e) => setIqcProdId(e.target.value)} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs md:col-span-2">
-              {products.map((p) => (
-                <option key={p.id} value={p.id}>{p.sku} — {p.name}</option>
-              ))}
-            </select>
-            <input required value={iqcLot} onChange={(e) => setIqcLot(e.target.value)} placeholder="Số Lot NVL*" className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs uppercase" />
-            <input type="number" min="1" value={iqcRecvQty} onChange={(e) => setIqcRecvQty(e.target.value)} placeholder="SL nhập" title="Số lượng lô nhập" className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs" />
-            <input type="number" min="1" value={iqcSampleQty} onChange={(e) => setIqcSampleQty(e.target.value)} placeholder="SL lấy mẫu" title="Số lượng lấy mẫu AQL" className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs" />
-            <select value={iqcDecision} onChange={(e) => setIqcDecision(e.target.value as "RELEASED" | "QUARANTINE" | "REJECTED_RETURN")} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs font-semibold">
-              <option value="RELEASED">Đạt — Giải phóng nhập kho</option>
-              <option value="QUARANTINE">Cách ly chờ xử lý (Tự mở NCR)</option>
-              <option value="REJECTED_RETURN">Không đạt — Trả NCC (Tự mở NCR)</option>
-            </select>
-            <input type="number" min="0" value={iqcPassQty} onChange={(e) => setIqcPassQty(e.target.value)} placeholder="Mẫu đạt" className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs" />
-            <input type="number" min="0" value={iqcFailQty} onChange={(e) => setIqcFailQty(e.target.value)} placeholder="Mẫu lỗi" className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs" />
-            <input value={iqcNotes} onChange={(e) => setIqcNotes(e.target.value)} placeholder="Kết quả đo ngoại quan / thông số đầu vào..." className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs md:col-span-2" />
-            <label className="flex items-center gap-1.5 text-[11px] text-[#526071]">
+            <div className="md:col-span-2">
+              <label className="mb-0.5 block text-[11px] font-medium text-[#526071]">
+                NVL / Linh kiện / Hàng OEM đầu vào
+              </label>
+              <select value={iqcProdId} onChange={(e) => setIqcProdId(e.target.value)} className="w-full rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs">
+                {products
+                  .filter((p) => !p.itemGroup || ["NVL", "OEM", "RD_EQUIPMENT"].includes(p.itemGroup))
+                  .map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.sku} — {p.name}
+                    </option>
+                  ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-0.5 block text-[11px] font-medium text-[#526071]">
+                Số Lot NVL *
+              </label>
+              <input required value={iqcLot} onChange={(e) => setIqcLot(e.target.value)} placeholder="VD: LOT-NVL-2612" className="w-full rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs uppercase" />
+            </div>
+            <div>
+              <label className="mb-0.5 block text-[11px] font-medium text-[#526071]">
+                SL lô nhập
+              </label>
+              <input type="number" min="1" value={iqcRecvQty} onChange={(e) => setIqcRecvQty(e.target.value)} className="w-full rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs" />
+            </div>
+            <div>
+              <label className="mb-0.5 block text-[11px] font-medium text-[#526071]">
+                SL lấy mẫu AQL
+              </label>
+              <input type="number" min="1" value={iqcSampleQty} onChange={(e) => setIqcSampleQty(e.target.value)} className="w-full rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs" />
+            </div>
+            <div>
+              <label className="mb-0.5 block text-[11px] font-medium text-[#3e5629]">
+                Quyết định IQC
+              </label>
+              <select value={iqcDecision} onChange={(e) => setIqcDecision(e.target.value as "RELEASED" | "QUARANTINE" | "REJECTED_RETURN")} className="w-full rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs font-semibold">
+                <option value="RELEASED">Đạt — Giải phóng nhập kho</option>
+                <option value="QUARANTINE">Cách ly chờ xử lý (Tự mở NCR)</option>
+                <option value="REJECTED_RETURN">Không đạt — Trả NCC (Tự mở NCR)</option>
+              </select>
+            </div>
+            <div>
+              <label className="mb-0.5 block text-[11px] font-medium text-emerald-700">
+                SL mẫu Đạt
+              </label>
+              <input type="number" min="0" value={iqcPassQty} onChange={(e) => setIqcPassQty(e.target.value)} className="w-full rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs" />
+            </div>
+            <div>
+              <label className="mb-0.5 block text-[11px] font-medium text-red-700">
+                SL mẫu Lỗi
+              </label>
+              <input type="number" min="0" value={iqcFailQty} onChange={(e) => setIqcFailQty(e.target.value)} className="w-full rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs" />
+            </div>
+            <div className="md:col-span-2">
+              <label className="mb-0.5 block text-[11px] font-medium text-[#526071]">
+                Kết quả kiểm tra ngoại quan / thông số đầu vào
+              </label>
+              <input value={iqcNotes} onChange={(e) => setIqcNotes(e.target.value)} placeholder="VD: Ngoại quan nguyên vẹn, điện trở PT100 đạt 100Ω..." className="w-full rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs" />
+            </div>
+            <label className="flex h-[30px] items-center gap-1.5 text-[11px] text-[#526071]">
               <input type="checkbox" checked={iqcCoaOk} onChange={(e) => setIqcCoaOk(e.target.checked)} />
               Đã kiểm COA NCC
             </label>
-            <button type="submit" disabled={submitting} className="inline-flex items-center justify-center gap-1 rounded-md bg-[#3e5629] px-3 py-1.5 text-xs font-semibold text-white">
+            <button type="submit" disabled={submitting} className="inline-flex h-[30px] items-center justify-center gap-1 rounded-md bg-[#3e5629] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#2f431f]">
               <Plus className="h-3.5 w-3.5" /> Lưu IQC
             </button>
           </form>
