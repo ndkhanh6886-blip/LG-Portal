@@ -1,11 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import ExcelJS from "exceljs";
 import { z } from "zod";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
-import { debtLedgers, partners } from "@/db/schema";
+import { debtLedgers, deliverySlips, partners, purchaseOrders } from "@/db/schema";
 import { deliverySlipGrossValue, purchaseOrderGrossValue } from "@/lib/accounting/source-value";
-import { requireAuth } from "@/lib/auth/rbac";
+import { hasPermission, requireAuth } from "@/lib/auth/rbac";
 import { debtScopeCondition } from "@/lib/accounting/scope";
 import { computeDebtState, getTodayVietnamDateStr } from "@/lib/accounting/debt-calc";
 import { writeAuditLog } from "@/lib/audit";
@@ -60,6 +60,22 @@ async function handleGET(req: NextRequest) {
     .orderBy(desc(debtLedgers.createdAt))
     .limit(500);
 
+  const pgIds = rows.filter((r) => r.sourceType === "DELIVERY_SLIP").map((r) => r.sourceId);
+  const poIds = rows.filter((r) => r.sourceType === "PURCHASE_ORDER").map((r) => r.sourceId);
+
+  const [pgRows, poRows] = await Promise.all([
+    pgIds.length > 0
+      ? db.select({ id: deliverySlips.id, code: deliverySlips.code }).from(deliverySlips).where(inArray(deliverySlips.id, pgIds))
+      : [],
+    poIds.length > 0
+      ? db.select({ id: purchaseOrders.id, code: purchaseOrders.code }).from(purchaseOrders).where(inArray(purchaseOrders.id, poIds))
+      : [],
+  ]);
+
+  const sourceCodeMap = new Map<string, string>();
+  for (const pg of pgRows) sourceCodeMap.set(pg.id, pg.code);
+  for (const po of poRows) sourceCodeMap.set(po.id, po.code);
+
   const todayStr = getTodayVietnamDateStr();
   const enriched = rows.map((r) => {
     const calc = computeDebtState({
@@ -68,7 +84,7 @@ async function handleGET(req: NextRequest) {
       dueDate: r.dueDate,
       todayStr,
     });
-    return { ...r, ...calc };
+    return { ...r, sourceCode: sourceCodeMap.get(r.sourceId) ?? null, ...calc };
   });
 
   if (format === "xlsx") {
@@ -78,7 +94,7 @@ async function handleGET(req: NextRequest) {
       "Loại (AR/AP)",
       "Mã đối tượng",
       "Tên KH / NCC",
-      "Nguồn",
+      "Chứng từ gốc",
       "Nghĩa vụ",
       "Đã thanh toán",
       "Còn lại",
@@ -94,7 +110,7 @@ async function handleGET(req: NextRequest) {
         r.debtType,
         r.partnerCode,
         r.partnerName,
-        r.sourceType,
+        r.sourceCode || r.sourceType,
         Number(r.totalObligation),
         Number(r.paidAmount),
         r.remainingAmount,

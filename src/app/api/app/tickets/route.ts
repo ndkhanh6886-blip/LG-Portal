@@ -11,6 +11,57 @@ import { withApi } from "@/lib/http";
 
 
 
+const APP_INSTALLATION_6_STEPS = [
+  {
+    stepNo: 1,
+    stepName: "Yêu cầu Lắp đặt & Đào tạo vận hành (Kinh doanh)",
+    ownerRole: "SALES",
+    requiresFile: false,
+    deliverableHint: "Thông tin khách hàng, Thiết bị, Số Serial bàn giao, ngày dự kiến lắp đặt & số lượng học viên đào tạo.",
+  },
+  {
+    stepNo: 2,
+    stepName: "Khảo sát mặt bằng & Lập kế hoạch lắp đặt (APP)",
+    ownerRole: "APP",
+    requiresFile: false,
+    deliverableHint: "Kiểm tra điều kiện nguồn điện/môi trường phòng Lab, danh mục phụ kiện/vật tư chuẩn bị, lịch trình & KTV phụ trách.",
+  },
+  {
+    stepNo: 3,
+    stepName: "Gate Review: Duyệt kế hoạch lắp đặt (Quản lý)",
+    ownerRole: "MANAGER",
+    requiresFile: false,
+    deliverableHint: "Quản lý / BGĐ phê duyệt kế hoạch lắp đặt & công tác hoặc trả về B2 yêu cầu bổ sung.",
+  },
+  {
+    stepNo: 4,
+    stepName: "Tiến hành Lắp đặt, IQ/OQ & Đào tạo vận hành (APP)",
+    ownerRole: "APP",
+    requiresFile: true,
+    deliverableHint: "BẮT BUỘC tải lên Biên bản Lắp đặt & Bàn giao thiết bị (IQ/OQ) có chữ ký xác nhận của Khách hàng.",
+  },
+  {
+    stepNo: 5,
+    stepName: "Báo cáo Nghiệm thu, Chạy mẫu PQ & Danh sách đào tạo (APP)",
+    ownerRole: "APP",
+    requiresFile: true,
+    deliverableHint: "BẮT BUỘC tải lên Báo cáo nghiệm thu chạy mẫu thực tế (PQ) & Danh sách học viên đã được đào tạo vận hành.",
+  },
+  {
+    stepNo: 6,
+    stepName: "Chăm sóc sau lắp đặt & Kích hoạt bảo hành (KD)",
+    ownerRole: "SALES",
+    requiresFile: false,
+    deliverableHint: "Xác nhận thiết bị vận hành ổn định tại phòng Lab và chốt mốc kích hoạt bảo hành theo Số Serial.",
+  },
+] as const;
+
+function getStepDefs(ticketType: string) {
+  if (ticketType === "DEMO_6_STEPS") return APP_DEMO_6_STEPS;
+  if (ticketType === "INSTALLATION_TRAINING") return APP_INSTALLATION_6_STEPS;
+  return APP_INCIDENT_6_STEPS;
+}
+
 const createTicketSchema = z.object({
   ticketType: z.enum(["DEMO_6_STEPS", "INCIDENT_6_STEPS", "INSTALLATION_TRAINING"]),
   partnerId: z.string().uuid(),
@@ -68,7 +119,7 @@ async function handleGET(req: NextRequest) {
   const missingTickets = tickets.filter((t) => !existingTicketIds.has(t.id));
   if (missingTickets.length > 0) {
     for (const t of missingTickets) {
-      const defs = t.ticketType === "DEMO_6_STEPS" ? APP_DEMO_6_STEPS : APP_INCIDENT_6_STEPS;
+      const defs = getStepDefs(t.ticketType);
       await db
         .insert(appTicketSteps)
         .values(
@@ -128,6 +179,7 @@ async function handleGET(req: NextRequest) {
     items: tickets.map((t) => ({ ...t, steps: stepsByTicket.get(t.id) ?? [] })),
     demoStepDefinitions: APP_DEMO_6_STEPS,
     incidentStepDefinitions: APP_INCIDENT_6_STEPS,
+    installationStepDefinitions: APP_INSTALLATION_6_STEPS,
   });
 }
 
@@ -151,7 +203,7 @@ async function handlePOST(req: NextRequest) {
   }
 
   const data = parsed.data;
-  const defs = data.ticketType === "DEMO_6_STEPS" ? APP_DEMO_6_STEPS : APP_INCIDENT_6_STEPS;
+  const defs = getStepDefs(data.ticketType);
 
   const created = await db.transaction(async (tx) => {
     const code = await nextDocumentCode(tx, "APP");

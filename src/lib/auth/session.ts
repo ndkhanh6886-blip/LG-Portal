@@ -8,11 +8,13 @@ import {
   permissions,
   rolePermissions,
   roles,
+  userPermissionOverrides,
   userRoles,
   userSessions,
   users,
 } from "@/db/schema";
 import { env } from "@/lib/env";
+import { resolveEffectivePermissions } from "./effective-permissions";
 
 export const SESSION_COOKIE_NAME = "lg_erp_session";
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
@@ -155,7 +157,16 @@ export async function loadAuthenticatedUserById(
           .innerJoin(userRoles, eq(userRoles.roleId, rolePermissions.roleId))
           .where(eq(userRoles.userId, userRow.id));
 
-  const permissionSet = new Set<string>(permRows.map((p) => p.code));
+  const overrideRows = await db
+    .select({ code: permissions.code, effect: userPermissionOverrides.effect })
+    .from(userPermissionOverrides)
+    .innerJoin(permissions, eq(userPermissionOverrides.permissionId, permissions.id))
+    .where(eq(userPermissionOverrides.userId, userRow.id));
+
+  const permissionSet = resolveEffectivePermissions(
+    permRows.map((p) => p.code),
+    overrideRows
+  );
   const departmentIds = new Set<string>(assignments.map((a) => a.departmentId));
   const departmentCodes = new Set<string>(assignments.map((a) => a.departmentCode));
   const isAdmin = assignments.some((a) => a.roleCode === "ADMIN");

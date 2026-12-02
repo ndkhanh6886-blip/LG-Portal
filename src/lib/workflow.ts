@@ -33,7 +33,9 @@ export function resolveTransition<A extends string>(
 }
 
 /** Purchase Order lifecycle. Receiving moves ORDERED -> PARTIAL_RECEIVED -> COMPLETED (PN confirm). */
-export const PO_MACHINE: StateMachine<"approve" | "mark_ordered" | "cancel"> = {
+export const PO_MACHINE: StateMachine<
+  "approve" | "mark_ordered" | "cancel" | "mark_partial_received" | "mark_completed" | "update_progress"
+> = {
   approve: { from: ["DRAFT"], to: "APPROVED", permissions: ["procurement.po.approve"] },
   mark_ordered: {
     // A manager may approve-and-order in one step from DRAFT; buyers only after approval.
@@ -44,6 +46,24 @@ export const PO_MACHINE: StateMachine<"approve" | "mark_ordered" | "cancel"> = {
   cancel: {
     from: ["DRAFT", "APPROVED", "ORDERED"],
     to: "CANCELED",
+    permissions: ["procurement.po.write", "procurement.po.approve"],
+  },
+  // Manual receiving marks are only accepted when confirmed PN quantities back them (checked in the route).
+  mark_partial_received: {
+    from: ["ORDERED"],
+    to: "PARTIAL_RECEIVED",
+    permissions: ["procurement.po.write", "procurement.po.approve"],
+  },
+  // Short-close: the supplier will not deliver the rest; requires at least one confirmed receipt.
+  mark_completed: {
+    from: ["ORDERED", "PARTIAL_RECEIVED"],
+    to: "COMPLETED",
+    permissions: ["procurement.po.approve"],
+  },
+  // Delivery progress / ETA note; status is unchanged (the route keeps the current status).
+  update_progress: {
+    from: ["APPROVED", "ORDERED", "PARTIAL_RECEIVED"],
+    to: "",
     permissions: ["procurement.po.write", "procurement.po.approve"],
   },
 };

@@ -225,3 +225,51 @@ export const systemSettings = pgTable("system_settings", {
   updatedBy: uuid("updated_by").references(() => users.id, { onDelete: "restrict" }),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * Per-account Permission Overrides Matrix (Ma trận phân quyền riêng cho từng tài khoản).
+ * Effective permissions = (Union of Role Permissions ∪ GRANT) \ DENY.
+ */
+export const userPermissionOverrides = pgTable(
+  "user_permission_overrides",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    permissionId: uuid("permission_id")
+      .notNull()
+      .references(() => permissions.id, { onDelete: "cascade" }),
+    /** GRANT | DENY */
+    effect: varchar("effect", { length: 16 }).notNull(),
+    updatedBy: uuid("updated_by").references(() => users.id, { onDelete: "restrict" }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("user_perm_override_uq").on(t.userId, t.permissionId),
+    index("user_perm_override_user_idx").on(t.userId),
+  ]
+);
+
+/**
+ * Per-account Notification Preferences Matrix (Ma trận cài đặt nhận thông báo cho từng cá nhân).
+ */
+export const userNotificationPreferences = pgTable(
+  "user_notification_preferences",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    alertCode: varchar("alert_code", { length: 32 }).notNull(),
+    enabledInApp: boolean("enabled_in_app").notNull().default(true),
+    enabledEmail: boolean("enabled_email").notNull().default(false),
+    /** INFO | WARNING | CRITICAL */
+    minSeverity: varchar("min_severity", { length: 16 }).notNull().default("INFO"),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("user_notif_pref_uq").on(t.userId, t.alertCode),
+    index("user_notif_pref_user_idx").on(t.userId),
+  ]
+);

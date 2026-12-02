@@ -20,7 +20,12 @@ export type DocumentPrefix =
   | "LGC"
   | "CQ"
   | "CO"
-  | "OPP";
+  | "COA"
+  | "OPP"
+  | "IQC"
+  | "NCR"
+  | "CAL"
+  | "DOC";
 
 /**
  * Formats current period YYMM in Asia/Ho_Chi_Minh (UTC+7).

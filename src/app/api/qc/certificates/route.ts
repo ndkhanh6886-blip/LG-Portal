@@ -9,7 +9,7 @@ import { writeAuditLog } from "@/lib/audit";
 import { withApi } from "@/lib/http";
 
 const issueCertSchema = z.object({
-  certType: z.enum(["CQ", "CO"]),
+  certType: z.enum(["CQ", "CO", "COA"]),
   qcRecordId: z.string().uuid(),
   serialNo: z.string().trim().max(80).default(""),
   manufactureDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),

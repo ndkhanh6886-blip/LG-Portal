@@ -2,12 +2,14 @@ import "dotenv/config";
 import { eq } from "drizzle-orm";
 import { db, pool } from "./index";
 import {
+  calibrationInstruments,
   departments,
   locations,
   partners,
   products,
   qcProtocolParameters,
   qcTestProtocols,
+  qmsDocuments,
   roles,
   userRoles,
   users,
@@ -432,6 +434,89 @@ async function seedQaData() {
         isCritical: param.isCritical,
       });
     }
+  }
+
+  // Seed ISO 13485 Calibration Instruments & Controlled QMS Documents
+  const calSeed = [
+    {
+      code: "CAL-2612-0001",
+      name: "Máy đo an toàn điện thiết bị y tế Fluke ESA615",
+      model: "Fluke Biomedical ESA615",
+      serialNo: "FLK-ESA615-2026A",
+      measurementRange: "0 – 250 VAC / Dòng rò 0 – 20 mA / Cách điện 500V",
+      calibrationCertNo: "QUATEST3-2026-08812",
+      calibrationLab: "Trung tâm Kỹ thuật Tiêu chuẩn Đo lường Chất lượng 3 (QUATEST 3)",
+      lastCalibratedDate: "2026-06-15",
+      nextCalibrationDate: "2027-06-15",
+      locationName: "Phòng QC Nhà máy KCN Lộc Giang, Tây Ninh",
+      status: "VALID",
+      createdBy: admin.id,
+    },
+    {
+      code: "CAL-2612-0002",
+      name: "Bộ hiệu chuẩn nhiệt độ Block PCR 15 kênh MTAS-15",
+      model: "DRIFTCON MTAS-15",
+      serialNo: "MTAS15-96W-2026",
+      measurementRange: "0.0°C – 110.0°C (Độ không đảm bảo đo ±0.03°C)",
+      calibrationCertNo: "VMI-2026-04419",
+      calibrationLab: "Viện Đo lường Việt Nam (VMI)",
+      lastCalibratedDate: "2026-01-10",
+      nextCalibrationDate: "2026-12-20",
+      locationName: "Phòng QC Nhà máy KCN Lộc Giang, Tây Ninh",
+      status: "DUE_SOON",
+      createdBy: admin.id,
+    },
+  ];
+  for (const cal of calSeed) {
+    await db.insert(calibrationInstruments).values(cal).onConflictDoNothing();
+  }
+
+  const pcrProductId = prodBySku.get("FG-LG-PCR96") ?? null;
+  const docSeed = [
+    {
+      docCode: "SOP-QC-001",
+      docType: "SOP",
+      title: "Quy trình Kiểm soát Chất lượng Đầu vào (IQC), Trong sản xuất (IPQC) & Xuất xưởng (FQC)",
+      revision: "Rev 2.0",
+      effectiveDate: "2026-01-01",
+      nextReviewDate: "2027-01-01",
+      status: "EFFECTIVE",
+      summary: "Áp dụng theo ISO 13485:2016 Điều khoản 7.4.3 & 8.2.6.",
+      approvedBy: admin.id,
+      approvedAt: new Date(),
+      createdBy: admin.id,
+    },
+    {
+      docCode: "DMR-PCR96-001",
+      docType: "DMR",
+      title: "Hồ sơ Tổng thể Sản xuất Thiết bị (DMR) — Máy Real-time PCR LG-PCR96",
+      revision: "Rev 1.0",
+      productId: pcrProductId,
+      effectiveDate: "2026-03-01",
+      nextReviewDate: "2027-03-01",
+      status: "EFFECTIVE",
+      summary: "Bao gồm Bản vẽ cơ khí, BOM chuẩn, Firmware v2.4, Quy trình lắp ráp WI & Tiêu chuẩn kiểm định QCP-PCR96-01.",
+      approvedBy: admin.id,
+      approvedAt: new Date(),
+      createdBy: admin.id,
+    },
+    {
+      docCode: "RISK-PCR96-14971",
+      docType: "RISK_ISO14971",
+      title: "Hồ sơ Quản lý Rủi ro Thiết bị Y tế (ISO 14971) — Máy Real-time PCR LG-PCR96",
+      revision: "Rev 1.0",
+      productId: pcrProductId,
+      effectiveDate: "2026-03-01",
+      nextReviewDate: "2027-03-01",
+      status: "EFFECTIVE",
+      summary: "Đánh giá FMEA an toàn điện IEC 61010-1, quá nhiệt nắp gia nhiệt, sai số quang học & biện pháp giảm thiểu rủi ro.",
+      approvedBy: admin.id,
+      approvedAt: new Date(),
+      createdBy: admin.id,
+    },
+  ];
+  for (const doc of docSeed) {
+    await db.insert(qmsDocuments).values(doc).onConflictDoNothing();
   }
 
   console.log("QA seed completed! All 12 QA role accounts use password: QaTest@2026!");

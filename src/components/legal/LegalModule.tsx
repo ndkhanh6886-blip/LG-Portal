@@ -2,7 +2,8 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import { firstHttpError, safeJson } from "@/lib/client/api";
-import { Plus, RefreshCw, CheckCircle2, AlertTriangle, Lock, Upload, FileText, RotateCcw } from "lucide-react";
+import { Plus, RefreshCw, CheckCircle2, AlertTriangle, Lock, Upload, FileText, RotateCcw, Printer } from "lucide-react";
+import { DEFAULT_COMPANY_PROFILE, type CompanyProfile } from "@/lib/company-profile";
 
 interface AttachedFile {
   id: string;
@@ -93,25 +94,30 @@ export function LegalModule() {
   const [ctTitle, setCtTitle] = useState("");
   const [ctPartnerId, setCtPartnerId] = useState("");
   const [ctExpiry, setCtExpiry] = useState("");
+  const [company, setCompany] = useState<CompanyProfile>(DEFAULT_COMPANY_PROFILE);
+  const [printContract, setPrintContract] = useState<ContractRow | null>(null);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [pRes, partRes, rRes, cRes] = await Promise.all([
+      const [pRes, partRes, rRes, cRes, compRes] = await Promise.all([
         fetch("/api/catalog/products?lookup=1"),
         fetch("/api/catalog/partners?lookup=1"),
         fetch("/api/legal/registrations"),
         fetch("/api/legal/contracts"),
+        fetch("/api/admin/company"),
       ]);
       const httpWarning = firstHttpError(pRes, partRes, rRes, cRes);
-      const [pData, partData, rData, cData] = await Promise.all([
+      const [pData, partData, rData, cData, compData] = await Promise.all([
         safeJson(pRes),
         safeJson(partRes),
         safeJson(rRes),
         safeJson(cRes),
+        compRes.ok ? safeJson(compRes) : { profile: DEFAULT_COMPANY_PROFILE },
       ]);
       if (httpWarning) setError(httpWarning);
+      if (compData.profile) setCompany(compData.profile);
       setProducts(pData.items ?? []);
       setPartners(partData.items ?? []);
       setRegs(rData.items ?? []);
@@ -456,6 +462,13 @@ export function LegalModule() {
                     </td>
                     <td className="px-3 py-2 text-right">
                       <div className="inline-flex flex-wrap justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setPrintContract(c)}
+                          className="inline-flex items-center gap-1 rounded border border-[#3e5629] px-2 py-0.5 text-[11px] font-semibold text-[#3e5629] hover:bg-[#f4f7f1]"
+                        >
+                          <Printer className="h-3 w-3" /> In HĐ A4
+                        </button>
                         {(c.reviewStatus === "PENDING_LEGAL" || c.reviewStatus === "REVISION_REQUIRED") && (
                           <>
                             <button
@@ -522,6 +535,97 @@ export function LegalModule() {
               </tbody>
             </table>
           </div>
+
+          {/* Official A4 Economic Contract Template Preview */}
+          {printContract && (
+            <div className="rounded-xl border-2 border-[#3e5629] bg-white p-6 shadow-sm">
+              <div className="no-print mb-4 flex items-center justify-between border-b border-[#eef2ea] pb-2">
+                <span className="text-xs font-bold text-[#3e5629]">
+                  Bản xem trước In A4 — {CONTRACT_TYPE_LABELS[printContract.contractType]} ({printContract.code})
+                </span>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-1 rounded bg-[#3e5629] px-3 py-1 text-xs font-semibold text-white"
+                  >
+                    <Printer className="h-3.5 w-3.5" /> In / Lưu PDF
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPrintContract(null)}
+                    className="rounded border border-[#dce3d5] px-3 py-1 text-xs"
+                  >
+                    Đóng
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-4 text-xs leading-relaxed text-[#121826]">
+                <div className="text-center">
+                  <div className="font-bold uppercase">CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</div>
+                  <div className="font-semibold underline">Độc lập – Tự do – Hạnh phúc</div>
+                  <h2 className="mt-3 text-base font-bold uppercase text-[#3e5629]">
+                    {CONTRACT_TYPE_LABELS[printContract.contractType] ?? "HỢP ĐỒNG KINH TẾ"}
+                  </h2>
+                  <div className="font-mono font-semibold">Số: {printContract.code}</div>
+                  <div className="mt-1 font-semibold">{printContract.title}</div>
+                </div>
+
+                <div className="grid gap-3 rounded-lg border border-[#dce3d5] bg-[#f8faf6] p-3 md:grid-cols-2">
+                  <div>
+                    <div className="font-bold text-[#3e5629]">BÊN A (BÊN MUA / ĐỐI TÁC):</div>
+                    <div><strong>Đơn vị:</strong> {printContract.partnerName || "................................................"}</div>
+                    <div><strong>Địa chỉ:</strong> ................................................</div>
+                    <div><strong>Đại diện:</strong> ................................................</div>
+                  </div>
+                  <div>
+                    <div className="font-bold text-[#3e5629]">BÊN B (BÊN BÁN / CUNG CẤP):</div>
+                    <div><strong>Đơn vị:</strong> {company.companyNameVi}</div>
+                    <div><strong>MST:</strong> {company.taxCode}</div>
+                    <div><strong>Trụ sở:</strong> {company.headOfficeAddress}</div>
+                    <div><strong>Tài khoản:</strong> {company.bankAccount} — {company.bankName}</div>
+                    <div>
+                      <strong>Đại diện:</strong> {company.legalRepresentative} ({company.representativeTitle})
+                    </div>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <div>
+                    <strong>Điều 1. Nội dung hợp đồng:</strong> Bên B đồng ý cung cấp thiết bị, vật
+                    tư phòng thí nghiệm / y tế và dịch vụ kỹ thuật kèm theo đúng cấu hình, thông số
+                    kỹ thuật, chứng nhận CO/CQ/COA theo Phụ lục báo giá đính kèm.
+                  </div>
+                  <div>
+                    <strong>Điều 2. Bảo hành &amp; Nghiệm thu:</strong> Thiết bị mới 100%, đạt tiêu
+                    chuẩn quản lý chất lượng ISO 13485:2016; bảo hành chính hãng 12–24 tháng kể từ
+                    ngày ký Biên bản bàn giao, lắp đặt và hướng dẫn vận hành.
+                  </div>
+                  <div>
+                    <strong>Điều 3. Hiệu lực hợp đồng:</strong> Hợp đồng có hiệu lực kể từ ngày ký
+                    {printContract.expiryDate ? ` đến hết ngày ${printContract.expiryDate}` : ""} và
+                    được lập thành 02 (hai) bản có giá trị pháp lý như nhau, mỗi bên giữ 01 (một)
+                    bản.
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-6 pt-6 text-center">
+                  <div>
+                    <div className="font-bold uppercase">ĐẠI DIỆN BÊN A</div>
+                    <div className="text-[10px] italic text-[#526071]">(Ký, ghi rõ họ tên và đóng dấu)</div>
+                    <div className="h-16" />
+                  </div>
+                  <div>
+                    <div className="font-bold uppercase">ĐẠI DIỆN BÊN B</div>
+                    <div className="text-[10px] italic text-[#526071]">(Ký, ghi rõ họ tên và đóng dấu)</div>
+                    <div className="h-16" />
+                    <div className="font-semibold">{company.legalRepresentative}</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

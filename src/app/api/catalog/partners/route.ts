@@ -1,13 +1,22 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { and, asc, desc, eq, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
 import { partnerSearchCondition } from "@/lib/search";
 import { db } from "@/db";
-import { partners } from "@/db/schema";
+import { partnerContacts, partners, products, supplierProducts } from "@/db/schema";
 import { requireAuth } from "@/lib/auth/rbac";
 import { normalizeCode, removeVietnameseTones } from "@/lib/text";
 import { writeAuditLog } from "@/lib/audit";
 import { parsePagination, pgErrorCode, withApi } from "@/lib/http";
+
+const contactInputSchema = z.object({
+  fullName: z.string().trim().min(1, "Tên người liên hệ là bắt buộc."),
+  position: z.string().trim().max(120).optional().nullable(),
+  phone: z.string().trim().max(40).optional().nullable(),
+  email: z.string().trim().max(255).optional().nullable(),
+  isPrimary: z.boolean().default(false),
+  notes: z.string().trim().optional().nullable(),
+});
 
 const createPartnerSchema = z.object({
   code: z.string().trim().min(1, "Mã đối tác là bắt buộc.").max(48),
@@ -19,6 +28,7 @@ const createPartnerSchema = z.object({
   contactPhone: z.string().trim().max(32).optional().nullable(),
   contactEmail: z.string().trim().max(255).optional().nullable(),
   paymentTermDays: z.coerce.number().int().min(0).max(365).default(30),
+  contacts: z.array(contactInputSchema).optional(),
 });
 
 async function handleGET(req: NextRequest) {
@@ -51,7 +61,7 @@ async function handleGET(req: NextRequest) {
     .from(partners)
     .where(whereClause);
 
-  const items = await db
+  const rows = await db
     .select()
     .from(partners)
     .where(whereClause)
@@ -59,8 +69,56 @@ async function handleGET(req: NextRequest) {
     .limit(pageSize)
     .offset((page - 1) * pageSize);
 
+  const ids = rows.map((r) => r.id);
+  const [contactRows, suppliedRows] =
+    ids.length === 0
+      ? [[], []]
+      : await Promise.all([
+          db
+            .select()
+            .from(partnerContacts)
+            .where(inArray(partnerContacts.partnerId, ids))
+            .orderBy(desc(partnerContacts.isPrimary), asc(partnerContacts.createdAt)),
+          db
+            .select({
+              id: supplierProducts.id,
+              supplierId: supplierProducts.supplierId,
+              productId: supplierProducts.productId,
+              sku: products.sku,
+              productName: products.name,
+              unit: products.unit,
+              supplyMode: supplierProducts.supplyMode,
+              unitPrice: supplierProducts.unitPrice,
+              leadTimeDays: supplierProducts.leadTimeDays,
+              moq: supplierProducts.moq,
+              notes: supplierProducts.notes,
+            })
+            .from(supplierProducts)
+            .innerJoin(products, eq(supplierProducts.productId, products.id))
+            .where(inArray(supplierProducts.supplierId, ids))
+            .orderBy(asc(products.sku)),
+        ]);
+
+  const contactsByPartner = new Map<string, typeof contactRows>();
+  for (const c of contactRows) {
+    const arr = contactsByPartner.get(c.partnerId) ?? [];
+    arr.push(c);
+    contactsByPartner.set(c.partnerId, arr);
+  }
+
+  const suppliedByPartner = new Map<string, typeof suppliedRows>();
+  for (const s of suppliedRows) {
+    const arr = suppliedByPartner.get(s.supplierId) ?? [];
+    arr.push(s);
+    suppliedByPartner.set(s.supplierId, arr);
+  }
+
   return NextResponse.json({
-    items,
+    items: rows.map((r) => ({
+      ...r,
+      contacts: contactsByPartner.get(r.id) ?? [],
+      suppliedItems: suppliedByPartner.get(r.id) ?? [],
+    })),
     pagination: {
       page,
       pageSize,
@@ -91,34 +149,69 @@ async function handlePOST(req: NextRequest) {
 
   const codeNorm = normalizeCode(parsed.data.code);
   try {
-    const [created] = await db
-      .insert(partners)
-      .values({
-        code: codeNorm,
-        partnerType: parsed.data.partnerType,
-        name: parsed.data.name,
-        nameUnaccent: removeVietnameseTones(parsed.data.name),
-        taxCode: parsed.data.taxCode ?? null,
-        address: parsed.data.address ?? null,
-        contactName: parsed.data.contactName ?? null,
-        contactPhone: parsed.data.contactPhone ?? null,
-        contactEmail: parsed.data.contactEmail ?? null,
-        paymentTermDays: parsed.data.paymentTermDays,
-        assignedSalesId: parsed.data.partnerType !== "SUPPLIER" ? auth.user.id : null,
-        createdBy: auth.user.id,
-        updatedBy: auth.user.id,
-      })
-      .returning();
+    const created = await db.transaction(async (tx) => {
+      const [p] = await tx
+        .insert(partners)
+        .values({
+          code: codeNorm,
+          partnerType: parsed.data.partnerType,
+          name: parsed.data.name,
+          nameUnaccent: removeVietnameseTones(parsed.data.name),
+          taxCode: parsed.data.taxCode ?? null,
+          address: parsed.data.address ?? null,
+          contactName: parsed.data.contactName ?? parsed.data.contacts?.[0]?.fullName ?? null,
+          contactPhone: parsed.data.contactPhone ?? parsed.data.contacts?.[0]?.phone ?? null,
+          contactEmail: parsed.data.contactEmail ?? parsed.data.contacts?.[0]?.email ?? null,
+          paymentTermDays: parsed.data.paymentTermDays,
+          assignedSalesId: parsed.data.partnerType !== "SUPPLIER" ? auth.user.id : null,
+          createdBy: auth.user.id,
+          updatedBy: auth.user.id,
+        })
+        .returning();
 
-    if (created) {
-      await writeAuditLog(db, {
+      if (!p) throw new Error("Failed to create partner");
+
+      const initialContacts =
+        parsed.data.contacts && parsed.data.contacts.length > 0
+          ? parsed.data.contacts
+          : parsed.data.contactName
+            ? [
+                {
+                  fullName: parsed.data.contactName,
+                  position: null,
+                  phone: parsed.data.contactPhone ?? null,
+                  email: parsed.data.contactEmail ?? null,
+                  isPrimary: true,
+                  notes: null,
+                },
+              ]
+            : [];
+
+      if (initialContacts.length > 0) {
+        await tx.insert(partnerContacts).values(
+          initialContacts.map((c, idx) => ({
+            partnerId: p.id,
+            fullName: c.fullName,
+            position: c.position || null,
+            phone: c.phone || null,
+            email: c.email || null,
+            isPrimary: idx === 0 ? true : c.isPrimary,
+            notes: c.notes || null,
+          }))
+        );
+      }
+
+      await writeAuditLog(tx, {
         actorId: auth.user.id,
         action: "PARTNER_CREATE",
         entityType: "PARTNER",
-        entityId: created.id,
-        afterJson: created,
+        entityId: p.id,
+        afterJson: { code: p.code, name: p.name, contactCount: initialContacts.length },
       });
-    }
+
+      return p;
+    });
+
     return NextResponse.json({ item: created }, { status: 201 });
   } catch (err: unknown) {
     if (pgErrorCode(err) === "23505") {

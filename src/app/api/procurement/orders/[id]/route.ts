@@ -9,7 +9,28 @@ import { DomainError, assertUuidParam, parseOrThrow, readJson, withApi } from "@
 import { PO_MACHINE, resolveTransition } from "@/lib/workflow";
 
 const patchPoSchema = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("mark_ordered"), version: z.number().int().min(1) }),
+  z.object({
+    action: z.literal("mark_ordered"),
+    version: z.number().int().min(1),
+    expectedDeliveryDate: z.string().optional().nullable(),
+    notes: z.string().optional().nullable(),
+  }),
+  z.object({
+    action: z.literal("mark_partial_received"),
+    version: z.number().int().min(1),
+    notes: z.string().optional().nullable(),
+  }),
+  z.object({
+    action: z.literal("mark_completed"),
+    version: z.number().int().min(1),
+    notes: z.string().optional().nullable(),
+  }),
+  z.object({
+    action: z.literal("update_progress"),
+    version: z.number().int().min(1),
+    expectedDeliveryDate: z.string().optional().nullable(),
+    notes: z.string().trim().min(1, "Vui lòng nhập nội dung cập nhật tiến độ giao hàng."),
+  }),
   z.object({ action: z.literal("approve"), version: z.number().int().min(1) }),
   z.object({
     action: z.literal("cancel"),
@@ -85,12 +106,29 @@ async function handlePATCH(req: NextRequest, context: { params: Promise<{ id: st
         }
       }
     }
+    if (data.action === "mark_partial_received" || data.action === "mark_completed") {
+      // PO receiving status is driven by confirmed PN; never mark it received with nothing in stock.
+      if (!lines.some((l) => Number(l.receivedQty) > 0)) {
+        throw new DomainError(
+          `${po.code} chưa có phiếu nhập kho nào được xác nhận. Trạng thái nhận hàng được cập nhật khi Kho xác nhận PN; nếu không nhận nữa hãy Hủy PO.`,
+          "PO_NOT_RECEIVED",
+          409
+        );
+      }
+      if (data.action === "mark_partial_received" && lines.every((l) => Number(l.receivedQty) >= Number(l.quantity))) {
+        throw new DomainError(`${po.code} đã nhận đủ hàng — không thể đánh dấu nhận một phần.`, "PO_FULLY_RECEIVED", 409);
+      }
+    }
 
+    const nextNotes = "notes" in data && data.notes ? data.notes : undefined;
+    const nextEta = "expectedDeliveryDate" in data && data.expectedDeliveryDate ? data.expectedDeliveryDate : undefined;
     const approvedNow = data.action === "approve" || (data.action === "mark_ordered" && po.status === "DRAFT");
     const [u] = await tx
       .update(purchaseOrders)
       .set({
-        status: t.to,
+        status: data.action === "update_progress" ? po.status : t.to,
+        expectedDeliveryDate: nextEta,
+        notes: nextNotes,
         approvedBy: approvedNow ? auth.user.id : undefined,
         approvedAt: approvedNow ? new Date() : undefined,
         statusReason: data.action === "cancel" ? data.reason : undefined,
@@ -107,9 +145,9 @@ async function handlePATCH(req: NextRequest, context: { params: Promise<{ id: st
       action: `PO_${data.action.toUpperCase()}`,
       entityType: "PURCHASE_ORDER",
       entityId: id,
-      reason: data.action === "cancel" ? data.reason : undefined,
+      reason: data.action === "cancel" ? data.reason : nextNotes,
       beforeJson: { status: po.status },
-      afterJson: { status: u.status, approvedByActor: approvedNow, isApprover: hasPermission(auth.user, "procurement.po.approve") },
+      afterJson: { status: u.status, expectedDeliveryDate: u.expectedDeliveryDate, approvedByActor: approvedNow, isApprover: hasPermission(auth.user, "procurement.po.approve") },
     });
     return u;
   });

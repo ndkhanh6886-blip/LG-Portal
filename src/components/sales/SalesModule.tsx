@@ -20,13 +20,25 @@ import {
   XCircle,
 } from "lucide-react";
 
+interface PartnerContact {
+  id: string;
+  fullName: string;
+  position: string | null;
+  phone: string | null;
+  email: string | null;
+  isPrimary: boolean;
+  notes: string | null;
+}
+
 interface PartnerRow {
   id: string;
   code: string;
   name: string;
   partnerType: string;
   taxCode: string | null;
+  address?: string | null;
   paymentTermDays: number;
+  contacts?: PartnerContact[];
 }
 
 interface ProductRow {
@@ -223,10 +235,22 @@ export function SalesModule() {
   const [filterType, setFilterType] = useState("");
   const [filterFulfill, setFilterFulfill] = useState("");
 
-  // Customer form
+  // Customer form + multi-contact management
   const [custCode, setCustCode] = useState("");
   const [custName, setCustName] = useState("");
   const [custTax, setCustTax] = useState("");
+  const [custAddress, setCustAddress] = useState("");
+  const [custPayDays, setCustPayDays] = useState("30");
+  const [custContactName, setCustContactName] = useState("");
+  const [custContactPos, setCustContactPos] = useState("");
+  const [custContactPhone, setCustContactPhone] = useState("");
+  const [custContactEmail, setCustContactEmail] = useState("");
+  const [managingContactCust, setManagingContactCust] = useState<PartnerRow | null>(null);
+  const [newCtName, setNewCtName] = useState("");
+  const [newCtPos, setNewCtPos] = useState("");
+  const [newCtPhone, setNewCtPhone] = useState("");
+  const [newCtEmail, setNewCtEmail] = useState("");
+  const [newCtPrimary, setNewCtPrimary] = useState(false);
 
   // QT/SO multi-line form
   const [docPartnerId, setDocPartnerId] = useState("");
@@ -787,7 +811,7 @@ export function SalesModule() {
                             }
                             className="inline-flex items-center gap-1 rounded border border-[#dce3d5] px-2 py-0.5 text-[11px] hover:bg-[#f4f7f1]"
                           >
-                            <Copy className="h-3 w-3" /> Nhân đôi
+                            <Copy className="h-3 w-3" /> Copy SO
                           </button>
                         )}
                       </div>
@@ -1117,7 +1141,7 @@ export function SalesModule() {
                           }
                           className="inline-flex items-center gap-1 rounded border border-[#dce3d5] px-2 py-0.5 text-[11px] hover:bg-[#f4f7f1]"
                         >
-                          <Copy className="h-3 w-3" /> Nhân đôi
+                          <Copy className="h-3 w-3" /> Copy QT
                         </button>
                       </div>
                     </td>
@@ -1907,30 +1931,63 @@ export function SalesModule() {
         </div>
       )}
 
-      {/* CUSTOMERS TAB */}
+      {/* CUSTOMERS TAB — WITH MULTIPLE CONTACTS PER CUSTOMER */}
       {subTab === "customers" && (
         <div className="space-y-3">
           <form
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault();
-              void apiAction(
+              await apiAction(
                 "/api/catalog/partners",
                 "POST",
-                { code: custCode, name: custName, taxCode: custTax || null, partnerType: "CUSTOMER" },
+                {
+                  code: custCode,
+                  name: custName,
+                  taxCode: custTax || null,
+                  address: custAddress || null,
+                  paymentTermDays: Number(custPayDays) || 30,
+                  partnerType: "CUSTOMER",
+                  contacts: custContactName.trim()
+                    ? [
+                        {
+                          fullName: custContactName.trim(),
+                          position: custContactPos.trim() || null,
+                          phone: custContactPhone.trim() || null,
+                          email: custContactEmail.trim() || null,
+                          isPrimary: true,
+                        },
+                      ]
+                    : undefined,
+                },
                 `Đã thêm khách hàng ${custName}.`
               );
               setCustCode("");
               setCustName("");
               setCustTax("");
+              setCustAddress("");
+              setCustContactName("");
+              setCustContactPos("");
+              setCustContactPhone("");
+              setCustContactEmail("");
             }}
-            className="grid gap-2 rounded-xl border border-[#dce3d5] bg-white p-3.5 md:grid-cols-5"
+            className="space-y-2 rounded-xl border border-[#dce3d5] bg-white p-3.5"
           >
-            <input required value={custCode} onChange={(e) => setCustCode(e.target.value)} placeholder="Mã KH (VD: KH001)*" className="rounded-md border border-[#dce3d5] px-2.5 py-1.5 text-xs uppercase" />
-            <input required value={custName} onChange={(e) => setCustName(e.target.value)} placeholder="Tên khách hàng / Bệnh viện / Phòng Lab*" className="rounded-md border border-[#dce3d5] px-2.5 py-1.5 text-xs md:col-span-2" />
-            <input value={custTax} onChange={(e) => setCustTax(e.target.value)} placeholder="Mã số thuế" className="rounded-md border border-[#dce3d5] px-2.5 py-1.5 text-xs" />
-            <button type="submit" disabled={submitting} className="rounded-md bg-[#3e5629] px-3 py-1.5 text-xs font-semibold text-white">
-              Thêm Khách hàng
-            </button>
+            <div className="grid gap-2 md:grid-cols-6">
+              <input required value={custCode} onChange={(e) => setCustCode(e.target.value)} placeholder="Mã KH (VD: KH001)*" className="rounded-md border border-[#dce3d5] px-2.5 py-1.5 text-xs uppercase" />
+              <input required value={custName} onChange={(e) => setCustName(e.target.value)} placeholder="Tên khách hàng / Bệnh viện / Phòng Lab*" className="rounded-md border border-[#dce3d5] px-2.5 py-1.5 text-xs md:col-span-2" />
+              <input value={custTax} onChange={(e) => setCustTax(e.target.value)} placeholder="Mã số thuế" className="rounded-md border border-[#dce3d5] px-2.5 py-1.5 text-xs" />
+              <input value={custAddress} onChange={(e) => setCustAddress(e.target.value)} placeholder="Địa chỉ trụ sở / giao hàng" className="rounded-md border border-[#dce3d5] px-2.5 py-1.5 text-xs" />
+              <input type="number" min="0" value={custPayDays} onChange={(e) => setCustPayDays(e.target.value)} placeholder="Hạn TT (ngày)" title="Hạn thanh toán (ngày)" className="rounded-md border border-[#dce3d5] px-2.5 py-1.5 text-xs" />
+            </div>
+            <div className="grid gap-2 md:grid-cols-6">
+              <input value={custContactName} onChange={(e) => setCustContactName(e.target.value)} placeholder="Người liên hệ chính (Họ tên)" className="rounded-md border border-[#dce3d5] px-2.5 py-1.5 text-xs md:col-span-2" />
+              <input value={custContactPos} onChange={(e) => setCustContactPos(e.target.value)} placeholder="Chức vụ / Khoa phòng" className="rounded-md border border-[#dce3d5] px-2.5 py-1.5 text-xs" />
+              <input value={custContactPhone} onChange={(e) => setCustContactPhone(e.target.value)} placeholder="SĐT / Zalo" className="rounded-md border border-[#dce3d5] px-2.5 py-1.5 text-xs" />
+              <input type="email" value={custContactEmail} onChange={(e) => setCustContactEmail(e.target.value)} placeholder="Email liên hệ" className="rounded-md border border-[#dce3d5] px-2.5 py-1.5 text-xs" />
+              <button type="submit" disabled={submitting} className="inline-flex items-center justify-center gap-1 rounded-md bg-[#3e5629] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#2f431f]">
+                <Plus className="h-3.5 w-3.5" /> Thêm Khách hàng
+              </button>
+            </div>
           </form>
 
           <div className="overflow-x-auto rounded-xl border border-[#dce3d5] bg-white">
@@ -1938,23 +1995,141 @@ export function SalesModule() {
               <thead className="border-b border-[#dce3d5] bg-[#f4f7f1] text-[#3e5629]">
                 <tr>
                   <th className="px-3 py-2">Mã KH</th>
-                  <th className="px-3 py-2">Tên khách hàng</th>
-                  <th className="px-3 py-2">MST</th>
-                  <th className="px-3 py-2 text-right">Hạn thanh toán</th>
+                  <th className="px-3 py-2">Tên khách hàng / Địa chỉ</th>
+                  <th className="px-3 py-2">MST / Hạn TT</th>
+                  <th className="px-3 py-2">Danh sách Người liên hệ</th>
+                  <th className="px-3 py-2 text-right">Thao tác</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#eef2ea]">
-                {customers.map((c) => (
-                  <tr key={c.id}>
-                    <td className="px-3 py-2 font-mono font-semibold">{c.code}</td>
-                    <td className="px-3 py-2">{c.name}</td>
-                    <td className="px-3 py-2 font-mono">{c.taxCode || "—"}</td>
-                    <td className="px-3 py-2 text-right">{c.paymentTermDays} ngày</td>
-                  </tr>
-                ))}
+                {customers.map((c) => {
+                  const ctList = c.contacts ?? [];
+                  return (
+                    <tr key={c.id} className="align-top hover:bg-[#f8faf6]">
+                      <td className="px-3 py-2 font-mono font-semibold">{c.code}</td>
+                      <td className="px-3 py-2">
+                        <div className="font-semibold text-[#121826]">{c.name}</div>
+                        {c.address && <div className="text-[10px] text-[#526071]">{c.address}</div>}
+                      </td>
+                      <td className="px-3 py-2">
+                        <div className="font-mono text-[11px]">{c.taxCode || "—"}</div>
+                        <div className="text-[10px] text-[#526071]">{c.paymentTermDays} ngày</div>
+                      </td>
+                      <td className="px-3 py-2">
+                        {ctList.length === 0 ? (
+                          <span className="text-[11px] italic text-[#526071]">Chưa có người liên hệ</span>
+                        ) : (
+                          <div className="space-y-1">
+                            {ctList.map((ct) => (
+                              <div key={ct.id} className="flex flex-wrap items-center justify-between gap-1 rounded bg-[#f8faf6] px-2 py-1 text-[11px]">
+                                <div>
+                                  <span className="font-semibold text-[#121826]">{ct.fullName}</span>
+                                  {ct.isPrimary && (
+                                    <span className="ml-1 rounded bg-[#3e5629] px-1 py-0.5 text-[9px] font-bold text-white">
+                                      Chính
+                                    </span>
+                                  )}
+                                  {ct.position && <span className="text-[#526071]"> • {ct.position}</span>}
+                                  <div className="text-[10px] text-[#526071]">
+                                    {[ct.phone, ct.email].filter(Boolean).join(" • ") || "—"}
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  title="Xóa người liên hệ"
+                                  disabled={submitting}
+                                  onClick={() =>
+                                    void apiAction(
+                                      `/api/catalog/partners/${c.id}/contacts?contactId=${encodeURIComponent(ct.id)}`,
+                                      "DELETE",
+                                      {},
+                                      `Đã xóa người liên hệ ${ct.fullName}.`
+                                    )
+                                  }
+                                  className="text-[#526071] hover:text-red-700"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-3 py-2 text-right">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setManagingContactCust(c);
+                            setNewCtName("");
+                            setNewCtPos("");
+                            setNewCtPhone("");
+                            setNewCtEmail("");
+                            setNewCtPrimary(ctList.length === 0);
+                          }}
+                          className="inline-flex items-center gap-1 rounded border border-[#3e5629] px-2 py-0.5 text-[11px] font-semibold text-[#3e5629] hover:bg-[#f4f7f1]"
+                        >
+                          <Plus className="h-3 w-3" /> Người liên hệ
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
+
+          {/* Inline Add Contact Person Panel */}
+          {managingContactCust && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                await apiAction(
+                  `/api/catalog/partners/${managingContactCust.id}/contacts`,
+                  "POST",
+                  {
+                    fullName: newCtName,
+                    position: newCtPos || null,
+                    phone: newCtPhone || null,
+                    email: newCtEmail || null,
+                    isPrimary: newCtPrimary,
+                  },
+                  `Đã thêm người liên hệ "${newCtName}" cho ${managingContactCust.name}.`
+                );
+                setNewCtName("");
+                setNewCtPos("");
+                setNewCtPhone("");
+                setNewCtEmail("");
+                setManagingContactCust(null);
+              }}
+              className="space-y-2.5 rounded-xl border-2 border-[#3e5629] bg-white p-4"
+            >
+              <div className="flex items-center justify-between border-b border-[#eef2ea] pb-2">
+                <span className="text-xs font-bold text-[#3e5629]">
+                  Thêm Người liên hệ cho Khách hàng: {managingContactCust.code} — {managingContactCust.name}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setManagingContactCust(null)}
+                  className="rounded border border-[#dce3d5] px-2 py-0.5 text-[11px]"
+                >
+                  Đóng
+                </button>
+              </div>
+              <div className="grid gap-2 md:grid-cols-5">
+                <input required value={newCtName} onChange={(e) => setNewCtName(e.target.value)} placeholder="Họ tên người liên hệ*" className="rounded-md border border-[#dce3d5] px-2.5 py-1.5 text-xs" />
+                <input value={newCtPos} onChange={(e) => setNewCtPos(e.target.value)} placeholder="Chức vụ / Khoa phòng" className="rounded-md border border-[#dce3d5] px-2.5 py-1.5 text-xs" />
+                <input value={newCtPhone} onChange={(e) => setNewCtPhone(e.target.value)} placeholder="Số điện thoại / Zalo" className="rounded-md border border-[#dce3d5] px-2.5 py-1.5 text-xs" />
+                <input type="email" value={newCtEmail} onChange={(e) => setNewCtEmail(e.target.value)} placeholder="Email" className="rounded-md border border-[#dce3d5] px-2.5 py-1.5 text-xs" />
+                <button type="submit" disabled={submitting} className="rounded-md bg-[#3e5629] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#2f431f]">
+                  Lưu Người liên hệ
+                </button>
+              </div>
+              <label className="flex items-center gap-2 text-xs text-[#526071]">
+                <input type="checkbox" checked={newCtPrimary} onChange={(e) => setNewCtPrimary(e.target.checked)} />
+                Đặt làm Người liên hệ chính của khách hàng này
+              </label>
+            </form>
+          )}
         </div>
       )}
     </div>

@@ -1,11 +1,17 @@
 import { NextResponse } from "next/server";
 import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { alerts, notifications } from "@/db/schema";
+import { alerts, notifications, userNotificationPreferences } from "@/db/schema";
 import { requireAuth } from "@/lib/auth/rbac";
 import { runAlertEvaluationSweep } from "@/lib/alerts/alert-engine";
 import { alertDepartmentScope, canTriggerAlertSweep, visibleAlertEntityTypes } from "@/lib/alerts/visibility";
 import { DomainError, withApi } from "@/lib/http";
+
+const SEVERITY_RANK: Record<string, number> = {
+  INFO: 1,
+  WARNING: 2,
+  CRITICAL: 3,
+};
 
 async function handleGET() {
   const auth = await requireAuth();
@@ -17,7 +23,8 @@ async function handleGET() {
   }
 
   const deptScope = alertDepartmentScope(auth.user);
-  const activeAlerts = await db
+  const [activeAlerts, prefs] = await Promise.all([
+    db
     .select()
     .from(alerts)
     .where(
@@ -37,9 +44,24 @@ async function handleGET() {
       sql`CASE ${alerts.severity} WHEN 'CRITICAL' THEN 0 WHEN 'WARNING' THEN 1 ELSE 2 END`,
       desc(alerts.createdAt)
     )
-    .limit(200);
+    .limit(200),
+    db
+      .select()
+      .from(userNotificationPreferences)
+      .where(eq(userNotificationPreferences.userId, auth.user.id)),
+  ]);
 
-  const alertIds = activeAlerts.map((a) => a.id);
+  const prefByCode = new Map(prefs.map((p) => [p.alertCode, p]));
+  const filteredAlerts = activeAlerts.filter((a) => {
+    const pref = prefByCode.get(a.alertCode);
+    if (!pref) return true; // default enabled when no explicit override
+    if (!pref.enabledInApp) return false;
+    const alertRank = SEVERITY_RANK[a.severity] ?? 2;
+    const minRank = SEVERITY_RANK[pref.minSeverity] ?? 1;
+    return alertRank >= minRank;
+  });
+
+  const alertIds = filteredAlerts.map((a) => a.id);
   const readRows =
     alertIds.length === 0
       ? []
@@ -55,7 +77,10 @@ async function handleGET() {
           );
 
   const readSet = new Set(readRows.map((r) => r.alertId).filter(Boolean));
-  const items = activeAlerts.map((a) => ({ ...a, isRead: readSet.has(a.id) }));
+  const items = filteredAlerts.map((a) => ({
+    ...a,
+    isRead: readSet.has(a.id),
+  }));
   const unreadCount = items.filter((i) => !i.isRead).length;
   return NextResponse.json({
     items,

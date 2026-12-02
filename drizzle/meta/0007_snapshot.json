@@ -1,5 +1,5 @@
 {
-  "id": "49eab854-2270-4863-b8fc-34097cd74033",
+  "id": "a3c0b70d-d5f3-47a5-8348-2230597667b0",
   "prevId": "ce268ff8-f31c-4c49-b95d-c62ef8ba2aa6",
   "version": "7",
   "dialect": "postgresql",
@@ -734,6 +734,245 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.user_notification_preferences": {
+      "name": "user_notification_preferences",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "alert_code": {
+          "name": "alert_code",
+          "type": "varchar(32)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "enabled_in_app": {
+          "name": "enabled_in_app",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": true
+        },
+        "enabled_email": {
+          "name": "enabled_email",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "min_severity": {
+          "name": "min_severity",
+          "type": "varchar(16)",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'INFO'"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "user_notif_pref_uq": {
+          "name": "user_notif_pref_uq",
+          "columns": [
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "alert_code",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "user_notif_pref_user_idx": {
+          "name": "user_notif_pref_user_idx",
+          "columns": [
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "user_notification_preferences_user_id_users_id_fk": {
+          "name": "user_notification_preferences_user_id_users_id_fk",
+          "tableFrom": "user_notification_preferences",
+          "tableTo": "users",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.user_permission_overrides": {
+      "name": "user_permission_overrides",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "permission_id": {
+          "name": "permission_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "effect": {
+          "name": "effect",
+          "type": "varchar(16)",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "updated_by": {
+          "name": "updated_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "user_perm_override_uq": {
+          "name": "user_perm_override_uq",
+          "columns": [
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "permission_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "user_perm_override_user_idx": {
+          "name": "user_perm_override_user_idx",
+          "columns": [
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "user_permission_overrides_user_id_users_id_fk": {
+          "name": "user_permission_overrides_user_id_users_id_fk",
+          "tableFrom": "user_permission_overrides",
+          "tableTo": "users",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "user_permission_overrides_permission_id_permissions_id_fk": {
+          "name": "user_permission_overrides_permission_id_permissions_id_fk",
+          "tableFrom": "user_permission_overrides",
+          "tableTo": "permissions",
+          "columnsFrom": [
+            "permission_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "user_permission_overrides_updated_by_users_id_fk": {
+          "name": "user_permission_overrides_updated_by_users_id_fk",
+          "tableFrom": "user_permission_overrides",
+          "tableTo": "users",
+          "columnsFrom": [
+            "updated_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.user_roles": {
       "name": "user_roles",
       "schema": "",
@@ -1034,19 +1273,6 @@
         },
         "locked_until": {
           "name": "locked_until",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "must_change_password": {
-          "name": "must_change_password",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
-        },
-        "password_changed_at": {
-          "name": "password_changed_at",
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
@@ -1807,21 +2033,6 @@
           "method": "btree",
           "with": {}
         },
-        "partners_search_trgm_idx": {
-          "name": "partners_search_trgm_idx",
-          "columns": [
-            {
-              "expression": "(\"code\" || ' ' || \"name\" || ' ' || \"name_unaccent\" || ' ' || COALESCE(\"tax_code\", '')) gin_trgm_ops",
-              "asc": true,
-              "isExpression": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "gin",
-          "with": {}
-        },
         "partners_type_idx": {
           "name": "partners_type_idx",
           "columns": [
@@ -2041,21 +2252,6 @@
           "isUnique": true,
           "concurrently": false,
           "method": "btree",
-          "with": {}
-        },
-        "products_search_trgm_idx": {
-          "name": "products_search_trgm_idx",
-          "columns": [
-            {
-              "expression": "(\"sku\" || ' ' || \"name\" || ' ' || \"name_unaccent\") gin_trgm_ops",
-              "asc": true,
-              "isExpression": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "gin",
           "with": {}
         },
         "products_group_idx": {
@@ -2518,23 +2714,7 @@
           "notNull": false
         }
       },
-      "indexes": {
-        "delivery_slip_items_pg_idx": {
-          "name": "delivery_slip_items_pg_idx",
-          "columns": [
-            {
-              "expression": "delivery_slip_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
+      "indexes": {},
       "foreignKeys": {
         "delivery_slip_items_delivery_slip_id_delivery_slips_id_fk": {
           "name": "delivery_slip_items_delivery_slip_id_delivery_slips_id_fk",
@@ -2671,24 +2851,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "canceled_by": {
-          "name": "canceled_by",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "canceled_at": {
-          "name": "canceled_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "status_reason": {
-          "name": "status_reason",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "version": {
           "name": "version",
           "type": "integer",
@@ -2735,36 +2897,6 @@
             }
           ],
           "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "delivery_slips_so_idx": {
-          "name": "delivery_slips_so_idx",
-          "columns": [
-            {
-              "expression": "sales_order_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "delivery_slips_pr_idx": {
-          "name": "delivery_slips_pr_idx",
-          "columns": [
-            {
-              "expression": "purchase_request_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -2870,19 +3002,6 @@
           "onDelete": "restrict",
           "onUpdate": "no action"
         },
-        "delivery_slips_canceled_by_users_id_fk": {
-          "name": "delivery_slips_canceled_by_users_id_fk",
-          "tableFrom": "delivery_slips",
-          "tableTo": "users",
-          "columnsFrom": [
-            "canceled_by"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "restrict",
-          "onUpdate": "no action"
-        },
         "delivery_slips_created_by_users_id_fk": {
           "name": "delivery_slips_created_by_users_id_fk",
           "tableFrom": "delivery_slips",
@@ -2913,12 +3032,7 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {
-        "delivery_slips_status_chk": {
-          "name": "delivery_slips_status_chk",
-          "value": "\"delivery_slips\".\"status\" IN ('PREPARING', 'ISSUED', 'RECEIVED', 'DELIVERED', 'CANCELED')"
-        }
-      },
+      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.dept_return_request_items": {
@@ -2964,23 +3078,7 @@
           "notNull": false
         }
       },
-      "indexes": {
-        "dept_return_request_items_req_idx": {
-          "name": "dept_return_request_items_req_idx",
-          "columns": [
-            {
-              "expression": "return_request_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
+      "indexes": {},
       "foreignKeys": {
         "dept_return_request_items_return_request_id_dept_return_requests_id_fk": {
           "name": "dept_return_request_items_return_request_id_dept_return_requests_id_fk",
@@ -3229,23 +3327,7 @@
           "notNull": false
         }
       },
-      "indexes": {
-        "goods_receipt_items_pn_idx": {
-          "name": "goods_receipt_items_pn_idx",
-          "columns": [
-            {
-              "expression": "goods_receipt_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
+      "indexes": {},
       "foreignKeys": {
         "goods_receipt_items_goods_receipt_id_goods_receipts_id_fk": {
           "name": "goods_receipt_items_goods_receipt_id_goods_receipts_id_fk",
@@ -3423,42 +3505,6 @@
           "method": "btree",
           "with": {}
         },
-        "goods_receipts_source_idx": {
-          "name": "goods_receipts_source_idx",
-          "columns": [
-            {
-              "expression": "source_ref_type",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "source_ref_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "goods_receipts_po_idx": {
-          "name": "goods_receipts_po_idx",
-          "columns": [
-            {
-              "expression": "purchase_order_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
         "goods_receipts_type_status_idx": {
           "name": "goods_receipts_type_status_idx",
           "columns": [
@@ -3564,12 +3610,7 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {
-        "goods_receipts_status_chk": {
-          "name": "goods_receipts_status_chk",
-          "value": "\"goods_receipts\".\"status\" IN ('DRAFT', 'PENDING_CONFIRM', 'CONFIRMED', 'CANCELED')"
-        }
-      },
+      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.purchase_order_items": {
@@ -3635,38 +3676,7 @@
           "notNull": false
         }
       },
-      "indexes": {
-        "purchase_order_items_po_idx": {
-          "name": "purchase_order_items_po_idx",
-          "columns": [
-            {
-              "expression": "purchase_order_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "purchase_order_items_pr_item_idx": {
-          "name": "purchase_order_items_pr_item_idx",
-          "columns": [
-            {
-              "expression": "purchase_request_item_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
+      "indexes": {},
       "foreignKeys": {
         "purchase_order_items_purchase_order_id_purchase_orders_id_fk": {
           "name": "purchase_order_items_purchase_order_id_purchase_orders_id_fk",
@@ -3723,10 +3733,6 @@
         "po_item_price_non_neg_chk": {
           "name": "po_item_price_non_neg_chk",
           "value": "\"purchase_order_items\".\"unit_price\" >= 0"
-        },
-        "po_item_recv_lte_qty_chk": {
-          "name": "po_item_recv_lte_qty_chk",
-          "value": "\"purchase_order_items\".\"received_qty\" <= \"purchase_order_items\".\"quantity\""
         }
       },
       "isRLSEnabled": false
@@ -3835,12 +3841,6 @@
         },
         "notes": {
           "name": "notes",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "status_reason": {
-          "name": "status_reason",
           "type": "text",
           "primaryKey": false,
           "notNull": false
@@ -3974,12 +3974,7 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {
-        "purchase_orders_status_chk": {
-          "name": "purchase_orders_status_chk",
-          "value": "\"purchase_orders\".\"status\" IN ('DRAFT', 'APPROVED', 'ORDERED', 'PARTIAL_RECEIVED', 'COMPLETED', 'CANCELED')"
-        }
-      },
+      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.purchase_request_items": {
@@ -4032,23 +4027,7 @@
           "notNull": false
         }
       },
-      "indexes": {
-        "purchase_request_items_pr_idx": {
-          "name": "purchase_request_items_pr_idx",
-          "columns": [
-            {
-              "expression": "purchase_request_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
+      "indexes": {},
       "foreignKeys": {
         "purchase_request_items_purchase_request_id_purchase_requests_id_fk": {
           "name": "purchase_request_items_purchase_request_id_purchase_requests_id_fk",
@@ -4092,10 +4071,6 @@
         "pr_item_ordered_non_neg_chk": {
           "name": "pr_item_ordered_non_neg_chk",
           "value": "\"purchase_request_items\".\"ordered_qty\" >= 0"
-        },
-        "pr_item_issued_lte_req_chk": {
-          "name": "pr_item_issued_lte_req_chk",
-          "value": "\"purchase_request_items\".\"issued_qty\" <= \"purchase_request_items\".\"requested_qty\""
         }
       },
       "isRLSEnabled": false
@@ -4162,12 +4137,6 @@
         },
         "notes": {
           "name": "notes",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "status_reason": {
-          "name": "status_reason",
           "type": "text",
           "primaryKey": false,
           "notNull": false
@@ -4301,12 +4270,7 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {
-        "purchase_requests_status_chk": {
-          "name": "purchase_requests_status_chk",
-          "value": "\"purchase_requests\".\"status\" IN ('DRAFT', 'SUBMITTED', 'APPROVED', 'REJECTED', 'CANCELED', 'PARTIAL_ISSUED', 'COMPLETED')"
-        }
-      },
+      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.quotation_items": {
@@ -4371,23 +4335,7 @@
           "notNull": false
         }
       },
-      "indexes": {
-        "quotation_items_qt_idx": {
-          "name": "quotation_items_qt_idx",
-          "columns": [
-            {
-              "expression": "quotation_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
+      "indexes": {},
       "foreignKeys": {
         "quotation_items_quotation_id_quotations_id_fk": {
           "name": "quotation_items_quotation_id_quotations_id_fk",
@@ -4649,12 +4597,7 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {
-        "quotations_status_chk": {
-          "name": "quotations_status_chk",
-          "value": "\"quotations\".\"status\" IN ('DRAFT', 'SENT', 'ACCEPTED', 'REJECTED', 'EXPIRED', 'CANCELED')"
-        }
-      },
+      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.sales_order_items": {
@@ -4726,23 +4669,7 @@
           "notNull": false
         }
       },
-      "indexes": {
-        "sales_order_items_so_idx": {
-          "name": "sales_order_items_so_idx",
-          "columns": [
-            {
-              "expression": "sales_order_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
+      "indexes": {},
       "foreignKeys": {
         "sales_order_items_sales_order_id_sales_orders_id_fk": {
           "name": "sales_order_items_sales_order_id_sales_orders_id_fk",
@@ -4786,10 +4713,6 @@
         "so_item_price_non_neg_chk": {
           "name": "so_item_price_non_neg_chk",
           "value": "\"sales_order_items\".\"unit_price\" >= 0"
-        },
-        "so_item_deliv_lte_qty_chk": {
-          "name": "so_item_deliv_lte_qty_chk",
-          "value": "\"sales_order_items\".\"delivered_qty\" <= \"sales_order_items\".\"quantity\""
         }
       },
       "isRLSEnabled": false
@@ -4868,12 +4791,6 @@
           "primaryKey": false,
           "notNull": true,
           "default": false
-        },
-        "status_reason": {
-          "name": "status_reason",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
         },
         "tax_inclusive": {
           "name": "tax_inclusive",
@@ -5020,22 +4937,6 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
-        },
-        "sales_orders_active_quotation_uq": {
-          "name": "sales_orders_active_quotation_uq",
-          "columns": [
-            {
-              "expression": "quotation_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "\"sales_orders\".\"quotation_id\" IS NOT NULL AND \"sales_orders\".\"fulfillment_status\" <> 'CANCELED'",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
         }
       },
       "foreignKeys": {
@@ -5121,16 +5022,7 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {
-        "sales_orders_approval_status_chk": {
-          "name": "sales_orders_approval_status_chk",
-          "value": "\"sales_orders\".\"approval_status\" IN ('NOT_REQUIRED', 'PENDING', 'APPROVED', 'REJECTED')"
-        },
-        "sales_orders_fulfillment_status_chk": {
-          "name": "sales_orders_fulfillment_status_chk",
-          "value": "\"sales_orders\".\"fulfillment_status\" IN ('UNDELIVERED', 'PARTIAL', 'DELIVERED', 'CANCELED')"
-        }
-      },
+      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.sales_pipeline_activities": {
@@ -6073,14 +5965,6 @@
         "prod_order_stocked_non_neg_chk": {
           "name": "prod_order_stocked_non_neg_chk",
           "value": "\"production_orders\".\"stocked_qty\" >= 0"
-        },
-        "prod_order_stocked_lte_planned_chk": {
-          "name": "prod_order_stocked_lte_planned_chk",
-          "value": "\"production_orders\".\"stocked_qty\" <= \"production_orders\".\"planned_qty\""
-        },
-        "prod_order_stage_status_chk": {
-          "name": "prod_order_stage_status_chk",
-          "value": "\"production_orders\".\"stage_status\" IN ('DRAFT', 'APPROVED', 'MECHANICAL', 'ELECTRICAL', 'ASSEMBLED', 'IN_QC', 'PARTIAL_STOCKED', 'COMPLETED', 'CANCELED')"
         }
       },
       "isRLSEnabled": false
@@ -6470,21 +6354,6 @@
             }
           ],
           "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "qc_records_lsx_idx": {
-          "name": "qc_records_lsx_idx",
-          "columns": [
-            {
-              "expression": "production_order_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -8109,10 +7978,6 @@
         "debt_paid_non_neg_chk": {
           "name": "debt_paid_non_neg_chk",
           "value": "\"debt_ledgers\".\"paid_amount\" >= 0"
-        },
-        "debt_paid_lte_total_chk": {
-          "name": "debt_paid_lte_total_chk",
-          "value": "\"debt_ledgers\".\"paid_amount\" <= \"debt_ledgers\".\"total_obligation\""
         }
       },
       "isRLSEnabled": false
@@ -8237,44 +8102,6 @@
             }
           ],
           "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "invoices_ar_number_uq": {
-          "name": "invoices_ar_number_uq",
-          "columns": [
-            {
-              "expression": "UPPER(TRIM(\"invoice_number\"))",
-              "asc": true,
-              "isExpression": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "\"invoices\".\"direction\" = 'AR_CUSTOMER' AND \"invoices\".\"invoice_number\" IS NOT NULL",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "invoices_ap_po_number_uq": {
-          "name": "invoices_ap_po_number_uq",
-          "columns": [
-            {
-              "expression": "purchase_order_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "UPPER(TRIM(\"invoice_number\"))",
-              "asc": true,
-              "isExpression": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "\"invoices\".\"direction\" = 'AP_SUPPLIER' AND \"invoices\".\"invoice_number\" IS NOT NULL",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -8900,28 +8727,6 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
-        },
-        "notifications_user_alert_uq": {
-          "name": "notifications_user_alert_uq",
-          "columns": [
-            {
-              "expression": "user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "alert_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "\"notifications\".\"alert_id\" IS NOT NULL",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
         }
       },
       "foreignKeys": {
@@ -9027,12 +8832,6 @@
         },
         "notes": {
           "name": "notes",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "status_reason": {
-          "name": "status_reason",
           "type": "text",
           "primaryKey": false,
           "notNull": false
@@ -9151,10 +8950,6 @@
         "payment_amount_pos_chk": {
           "name": "payment_amount_pos_chk",
           "value": "\"payments\".\"amount\" > 0"
-        },
-        "payments_status_chk": {
-          "name": "payments_status_chk",
-          "value": "\"payments\".\"status\" IN ('RECORDED', 'CONFIRMED', 'REJECTED')"
         }
       },
       "isRLSEnabled": false
@@ -9800,14 +9595,6 @@
         "subcontract_recv_non_neg_chk": {
           "name": "subcontract_recv_non_neg_chk",
           "value": "\"subcontract_orders\".\"received_output_qty\" >= 0"
-        },
-        "subcontract_recv_lte_planned_chk": {
-          "name": "subcontract_recv_lte_planned_chk",
-          "value": "\"subcontract_orders\".\"received_output_qty\" <= \"subcontract_orders\".\"planned_output_qty\""
-        },
-        "subcontract_status_chk": {
-          "name": "subcontract_status_chk",
-          "value": "\"subcontract_orders\".\"status\" IN ('DRAFT', 'APPROVED', 'MATERIAL_SENT', 'PARTIAL_RECEIVED', 'COMPLETED', 'CANCELED')"
         },
         "subcontract_fee_non_neg_chk": {
           "name": "subcontract_fee_non_neg_chk",
