@@ -1,0 +1,93 @@
+import crypto from "node:crypto";
+import path from "node:path";
+import fs from "node:fs/promises";
+import { env } from "@/lib/env";
+
+const ALLOWED_MIME_EXT: Record<string, { ext: string; magic?: number[] }> = {
+  "application/pdf": { ext: "pdf", magic: [0x25, 0x50, 0x44, 0x46] }, // %PDF
+  "image/png": { ext: "png", magic: [0x89, 0x50, 0x4e, 0x47] },
+  "image/jpeg": { ext: "jpg", magic: [0xff, 0xd8, 0xff] },
+  "image/webp": { ext: "webp" },
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
+    ext: "xlsx",
+    magic: [0x50, 0x4b, 0x03, 0x04],
+  },
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": {
+    ext: "docx",
+    magic: [0x50, 0x4b, 0x03, 0x04],
+  },
+  "application/xml": { ext: "xml" },
+  "text/xml": { ext: "xml" },
+};
+
+export function sanitizeOriginalFileName(name: string): string {
+  const base = path.basename(name).replace(/[<>:"/\\|?*\x00-\x1f]/g, "_");
+  return base.slice(0, 180) || "file";
+}
+
+/**
+ * Generates an unguessable storage key: <uuid_v4>_<24_random_hex>.<ext>
+ */
+export function generateStorageKey(ext: string): string {
+  const uuid = crypto.randomUUID();
+  const randHex = crypto.randomBytes(12).toString("hex"); // 24 hex chars
+  const cleanExt = ext.replace(/[^a-z0-9]/gi, "").toLowerCase();
+  return `${uuid}_${randHex}.${cleanExt}`;
+}
+
+export function validateFileBuffer(
+  buffer: Buffer,
+  mimeType: string
+): { ok: true; ext: string } | { ok: false; error: string } {
+  const maxBytes = env.MAX_UPLOAD_SIZE_MB * 1024 * 1024;
+  if (buffer.byteLength === 0) {
+    return { ok: false, error: "File rỗng không hợp lệ." };
+  }
+  if (buffer.byteLength > maxBytes) {
+    return { ok: false, error: `File vượt quá giới hạn ${env.MAX_UPLOAD_SIZE_MB}MB.` };
+  }
+  const spec = ALLOWED_MIME_EXT[mimeType];
+  if (!spec) {
+    return { ok: false, error: `Định dạng file không được hỗ trợ (${mimeType}).` };
+  }
+  if (spec.magic) {
+    for (let i = 0; i < spec.magic.length; i++) {
+      if (buffer[i] !== spec.magic[i]) {
+        return {
+          ok: false,
+          error: "Nội dung file không khớp với định dạng khai báo (magic bytes mismatch).",
+        };
+      }
+    }
+  }
+  return { ok: true, ext: spec.ext };
+}
+
+export function resolvePrivateFilePath(storageKey: string): string {
+  // Reject any path traversal attempt
+  if (
+    storageKey.includes("..") ||
+    storageKey.includes("/") ||
+    storageKey.includes("\\") ||
+    !/^[a-f0-9-]+_[a-f0-9]{24}\.[a-z0-9]+$/i.test(storageKey)
+  ) {
+    throw new Error("Invalid storage key format");
+  }
+  const baseDir = path.resolve(/*turbopackIgnore: true*/ process.cwd(), env.UPLOAD_STORAGE_DIR);
+  const fullPath = path.resolve(/*turbopackIgnore: true*/ baseDir, storageKey);
+  if (!fullPath.startsWith(baseDir + path.sep)) {
+    throw new Error("Path traversal blocked");
+  }
+  return fullPath;
+}
+
+export async function savePrivateFile(storageKey: string, buffer: Buffer): Promise<void> {
+  const fullPath = resolvePrivateFilePath(storageKey);
+  await fs.mkdir(path.dirname(fullPath), { recursive: true });
+  await fs.writeFile(fullPath, buffer);
+}
+
+export async function readPrivateFile(storageKey: string): Promise<Buffer> {
+  const fullPath = resolvePrivateFilePath(storageKey);
+  return fs.readFile(fullPath);
+}

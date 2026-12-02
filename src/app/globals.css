@@ -1,0 +1,28 @@
+@import "tailwindcss";
+
+:root {
+  --lg-primary: #3e5629;
+  --lg-primary-hover: #2f431f;
+  --lg-primary-soft: #f4f7f1;
+  --lg-border: #dce3d5;
+  --lg-text: #121826;
+  --lg-muted: #526071;
+  --lg-bg: #f8faf6;
+  --lg-card: #ffffff;
+}
+
+body {
+  background-color: var(--lg-bg);
+  color: var(--lg-text);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+/* Isolate print region so printing never prints background dashboard chrome */
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  .print-only {
+    display: block !important;
+  }
+}
