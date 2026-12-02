@@ -6,6 +6,7 @@ import { deliverySlipItems, deliverySlips, invoices, purchaseOrders } from "@/db
 import { requireAuth } from "@/lib/auth/rbac";
 import { nextDocumentCode } from "@/lib/sequence";
 import { writeAuditLog } from "@/lib/audit";
+import { getFilesByEntityIds } from "@/lib/files/attach-map";
 
 const createInvoiceSchema = z.object({
   direction: z.enum(["AR_CUSTOMER", "AP_SUPPLIER"]),
@@ -46,7 +47,10 @@ export async function GET() {
     .orderBy(desc(invoices.createdAt))
     .limit(50);
 
-  return NextResponse.json({ items });
+  const fileMap = await getFilesByEntityIds("INVOICE_DOC", items.map((i) => i.id));
+  return NextResponse.json({
+    items: items.map((i) => ({ ...i, files: fileMap.get(i.id) ?? [] })),
+  });
 }
 
 export async function POST(req: NextRequest) {

@@ -6,6 +6,7 @@ import { debtLedgers, partners, payments } from "@/db/schema";
 import { requireAuth } from "@/lib/auth/rbac";
 import { nextDocumentCode } from "@/lib/sequence";
 import { writeAuditLog } from "@/lib/audit";
+import { getFilesByEntityIds } from "@/lib/files/attach-map";
 
 const createPaymentSchema = z.object({
   debtLedgerId: z.string().uuid(),
@@ -43,7 +44,10 @@ export async function GET() {
     .orderBy(desc(payments.createdAt))
     .limit(50);
 
-  return NextResponse.json({ items });
+  const fileMap = await getFilesByEntityIds("PAYMENT_SLIP", items.map((i) => i.id));
+  return NextResponse.json({
+    items: items.map((i) => ({ ...i, files: fileMap.get(i.id) ?? [] })),
+  });
 }
 
 /**

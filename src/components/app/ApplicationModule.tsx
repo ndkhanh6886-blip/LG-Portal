@@ -76,6 +76,11 @@ interface FeasibilityRow {
   rdTitle: string;
   recommendation: string;
   technicalNotes: string | null;
+  clinicalLabNotes?: string | null;
+  marketDemand?: string | null;
+  competitorAnalysis?: string | null;
+  targetPriceVnd?: string | null;
+  files?: Array<{ id: string; originalName: string; sizeBytes: number }>;
 }
 
 export function ApplicationModule() {
@@ -109,6 +114,11 @@ export function ApplicationModule() {
   const [rdId, setRdId] = useState("");
   const [rec, setRec] = useState<"FEASIBLE" | "NOT_FEASIBLE" | "NEED_INFO">("FEASIBLE");
   const [techNotes, setTechNotes] = useState("");
+  const [clinicalNotes, setClinicalNotes] = useState("");
+  const [marketDemand, setMarketDemand] = useState("");
+  const [competitorNotes, setCompetitorNotes] = useState("");
+  const [targetPrice, setTargetPrice] = useState("");
+  const [uploadingFeasId, setUploadingFeasId] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -508,32 +518,90 @@ export function ApplicationModule() {
       {subTab === "feasibility" && (
         <div className="space-y-3">
           <form
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault();
-              void apiPost(
+              await apiPost(
                 "/api/app/feasibility",
-                { rdProjectId: rdId, recommendation: rec, technicalNotes: techNotes },
-                "Đã lưu phiếu Đánh giá tính khả thi R&D (Bước 2 — APP)."
+                {
+                  rdProjectId: rdId,
+                  recommendation: rec,
+                  technicalNotes: techNotes || null,
+                  clinicalLabNotes: clinicalNotes || null,
+                  marketDemand: marketDemand || null,
+                  competitorAnalysis: competitorNotes || null,
+                  targetPriceVnd: targetPrice ? Number(targetPrice) : null,
+                },
+                "Đã lưu phiếu Thẩm định tính khả thi R&D đa tiêu chí (Bước 2 — APP)."
               );
               setTechNotes("");
+              setClinicalNotes("");
+              setMarketDemand("");
+              setCompetitorNotes("");
+              setTargetPrice("");
             }}
-            className="grid gap-2 rounded-xl border border-[#dce3d5] bg-white p-3.5 md:grid-cols-5"
+            className="space-y-2.5 rounded-xl border border-[#dce3d5] bg-white p-4"
           >
-            <select value={rdId} onChange={(e) => setRdId(e.target.value)} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs md:col-span-2">
-              <option value="">-- Chọn đề tài R&amp;D --</option>
-              {rdProjects.map((r) => (
-                <option key={r.id} value={r.id}>{r.code} — {r.title}</option>
-              ))}
-            </select>
-            <select value={rec} onChange={(e) => setRec(e.target.value as "FEASIBLE" | "NOT_FEASIBLE" | "NEED_INFO")} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs">
-              <option value="FEASIBLE">Khả thi (Đạt)</option>
-              <option value="NEED_INFO">Cần bổ sung thông tin</option>
-              <option value="NOT_FEASIBLE">Không khả thi</option>
-            </select>
-            <input value={techNotes} onChange={(e) => setTechNotes(e.target.value)} placeholder="Nhận xét kỹ thuật / phòng Lab..." className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs" />
-            <button type="submit" disabled={submitting || !rdId} className="rounded-md bg-[#3e5629] px-3 py-1.5 text-xs font-semibold text-white">
-              Lưu Đánh giá
-            </button>
+            <div className="text-xs font-bold text-[#3e5629]">
+              Phiếu Thẩm định Tính khả thi R&amp;D (Bước 2 — Application)
+            </div>
+            <div className="grid gap-2 md:grid-cols-4">
+              <select value={rdId} onChange={(e) => setRdId(e.target.value)} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs md:col-span-2">
+                <option value="">-- Chọn đề tài R&amp;D --</option>
+                {rdProjects.map((r) => (
+                  <option key={r.id} value={r.id}>{r.code} — {r.title}</option>
+                ))}
+              </select>
+              <select value={rec} onChange={(e) => setRec(e.target.value as "FEASIBLE" | "NOT_FEASIBLE" | "NEED_INFO")} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs font-semibold">
+                <option value="FEASIBLE">Khả thi (Đạt yêu cầu Lab)</option>
+                <option value="NEED_INFO">Cần bổ sung thông tin</option>
+                <option value="NOT_FEASIBLE">Không khả thi</option>
+              </select>
+              <input
+                type="number"
+                min="0"
+                value={targetPrice}
+                onChange={(e) => setTargetPrice(e.target.value)}
+                placeholder="Giá bán mục tiêu (VNĐ)"
+                className="rounded-md border border-[#dce3d5] px-2.5 py-1.5 text-xs"
+              />
+            </div>
+
+            <div className="grid gap-2 md:grid-cols-2">
+              <textarea
+                rows={2}
+                value={clinicalNotes}
+                onChange={(e) => setClinicalNotes(e.target.value)}
+                placeholder="Yêu cầu thực tế phòng Lab / Lâm sàng (công suất, quy trình test mẫu, tiêu chuẩn vận hành)..."
+                className="rounded-md border border-[#dce3d5] px-2.5 py-1.5 text-xs"
+              />
+              <textarea
+                rows={2}
+                value={techNotes}
+                onChange={(e) => setTechNotes(e.target.value)}
+                placeholder="Đánh giá tính khả thi kỹ thuật (cảm biến, cơ khí, phần mềm, rủi ro linh kiện)..."
+                className="rounded-md border border-[#dce3d5] px-2.5 py-1.5 text-xs"
+              />
+              <textarea
+                rows={2}
+                value={marketDemand}
+                onChange={(e) => setMarketDemand(e.target.value)}
+                placeholder="Nhu cầu thị trường / Phân khúc bệnh viện, viện nghiên cứu, quy mô dự kiến..."
+                className="rounded-md border border-[#dce3d5] px-2.5 py-1.5 text-xs"
+              />
+              <textarea
+                rows={2}
+                value={competitorNotes}
+                onChange={(e) => setCompetitorNotes(e.target.value)}
+                placeholder="So sánh đối thủ cạnh tranh (Thermo, Bio-Rad, Eppendorf...) & lợi thế Lộc Giang..."
+                className="rounded-md border border-[#dce3d5] px-2.5 py-1.5 text-xs"
+              />
+            </div>
+
+            <div className="flex justify-end">
+              <button type="submit" disabled={submitting || !rdId} className="rounded-md bg-[#3e5629] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#2f431f] disabled:opacity-50">
+                Lưu Phiếu Thẩm định Khả thi
+              </button>
+            </div>
           </form>
 
           <div className="overflow-x-auto rounded-xl border border-[#dce3d5] bg-white">
@@ -541,16 +609,74 @@ export function ApplicationModule() {
               <thead className="border-b border-[#dce3d5] bg-[#f4f7f1] text-[#3e5629]">
                 <tr>
                   <th className="px-3 py-2">Đề tài R&amp;D</th>
-                  <th className="px-3 py-2">Khuyến nghị APP</th>
-                  <th className="px-3 py-2">Nhận xét kỹ thuật</th>
+                  <th className="px-3 py-2">Khuyến nghị / Giá MT</th>
+                  <th className="px-3 py-2">Phân tích Lab, Kỹ thuật &amp; Thị trường</th>
+                  <th className="px-3 py-2">Báo cáo đính kèm</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#eef2ea]">
                 {feasibilities.map((f) => (
                   <tr key={f.id}>
                     <td className="px-3 py-2 font-medium">{f.rdCode} — {f.rdTitle}</td>
-                    <td className="px-3 py-2 font-semibold text-[#3e5629]">{f.recommendation}</td>
-                    <td className="px-3 py-2 text-[#526071]">{f.technicalNotes || "—"}</td>
+                    <td className="px-3 py-2">
+                      <div className="font-semibold text-[#3e5629]">{f.recommendation}</div>
+                      {f.targetPriceVnd && Number(f.targetPriceVnd) > 0 && (
+                        <div className="font-mono text-[10px] text-[#526071]">
+                          MT: {Number(f.targetPriceVnd).toLocaleString("vi-VN")} đ
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-3 py-2 space-y-0.5 text-[11px] text-[#526071]">
+                      {f.clinicalLabNotes && <div><strong>Lab:</strong> {f.clinicalLabNotes}</div>}
+                      {f.technicalNotes && <div><strong>Kỹ thuật:</strong> {f.technicalNotes}</div>}
+                      {f.marketDemand && <div><strong>Thị trường:</strong> {f.marketDemand}</div>}
+                      {f.competitorAnalysis && <div><strong>Đối thủ:</strong> {f.competitorAnalysis}</div>}
+                    </td>
+                    <td className="px-3 py-2">
+                      <div className="flex flex-wrap items-center gap-1">
+                        {(f.files ?? []).map((file) => (
+                          <a
+                            key={file.id}
+                            href={`/api/files/${file.id}/download`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 rounded border border-[#dce3d5] bg-[#f8faf6] px-1.5 py-0.5 text-[10px] text-blue-700 hover:underline"
+                          >
+                            <FileText className="h-3 w-3" /> {file.originalName}
+                          </a>
+                        ))}
+                        <label className="inline-flex cursor-pointer items-center gap-1 rounded border border-[#3e5629] px-1.5 py-0.5 text-[10px] font-semibold text-[#3e5629] hover:bg-[#f4f7f1]">
+                          <Upload className="h-3 w-3" />
+                          {uploadingFeasId === f.id ? "..." : "Tải BC"}
+                          <input
+                            type="file"
+                            className="hidden"
+                            disabled={uploadingFeasId === f.id}
+                            onChange={async (e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = "";
+                              if (!file) return;
+                              setUploadingFeasId(f.id);
+                              try {
+                                const fd = new FormData();
+                                fd.append("file", file);
+                                fd.append("entityType", "APP_FEASIBILITY");
+                                fd.append("entityId", f.id);
+                                const res = await fetch("/api/files/upload", { method: "POST", body: fd });
+                                if (res.ok) {
+                                  setNotice(`Đã đính kèm báo cáo "${file.name}".`);
+                                  await loadAll();
+                                } else {
+                                  setError("Tải báo cáo thẩm định thất bại.");
+                                }
+                              } finally {
+                                setUploadingFeasId(null);
+                              }
+                            }}
+                          />
+                        </label>
+                      </div>
+                    </td>
                   </tr>
                 ))}
               </tbody>

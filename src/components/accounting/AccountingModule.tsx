@@ -1,7 +1,13 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { Download, RefreshCw, CheckCircle2, AlertTriangle, Plus } from "lucide-react";
+import { Download, RefreshCw, CheckCircle2, AlertTriangle, Plus, Upload, FileText, XCircle } from "lucide-react";
+
+interface AttachedFile {
+  id: string;
+  originalName: string;
+  sizeBytes: number;
+}
 
 interface DebtRow {
   id: string;
@@ -30,7 +36,9 @@ interface PaymentRow {
   paymentDate: string;
   method: string;
   status: string;
+  notes: string | null;
   version: number;
+  files?: AttachedFile[];
 }
 
 interface InvoiceRow {
@@ -44,6 +52,7 @@ interface InvoiceRow {
   invoiceAmount: string;
   status: string;
   isAmountMismatch: boolean;
+  files?: AttachedFile[];
 }
 
 interface PartnerOpt {
@@ -52,10 +61,25 @@ interface PartnerOpt {
   name: string;
 }
 
+interface SlipOpt {
+  id: string;
+  code: string;
+  slipType: string;
+  deliveryDate: string;
+}
+
+interface PoOpt {
+  id: string;
+  code: string;
+  supplierName: string;
+  grandTotal: string;
+}
+
 export function AccountingModule() {
   const [subTab, setSubTab] = useState<"debts" | "payments" | "invoices">("debts");
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [uploadingId, setUploadingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -63,12 +87,16 @@ export function AccountingModule() {
   const [payments, setPayments] = useState<PaymentRow[]>([]);
   const [invoices, setInvoices] = useState<InvoiceRow[]>([]);
   const [partners, setPartners] = useState<PartnerOpt[]>([]);
+  const [slips, setSlips] = useState<SlipOpt[]>([]);
+  const [pos, setPos] = useState<PoOpt[]>([]);
 
   const [selDebtId, setSelDebtId] = useState("");
   const [payKind, setPayKind] = useState<"PARTIAL" | "FULL">("PARTIAL");
   const [payAmount, setPayAmount] = useState("1000000");
 
   const [invDir, setInvDir] = useState<"AR_CUSTOMER" | "AP_SUPPLIER">("AR_CUSTOMER");
+  const [invPgId, setInvPgId] = useState("");
+  const [invPoId, setInvPoId] = useState("");
   const [invNumber, setInvNumber] = useState("");
   const [invAmount, setInvAmount] = useState("0");
 
@@ -76,22 +104,28 @@ export function AccountingModule() {
     setLoading(true);
     setError(null);
     try {
-      const [dRes, pRes, iRes, partRes] = await Promise.all([
+      const [dRes, pRes, iRes, partRes, sRes, poRes] = await Promise.all([
         fetch("/api/accounting/debts"),
         fetch("/api/accounting/payments"),
         fetch("/api/accounting/invoices"),
         fetch("/api/catalog/partners?pageSize=100"),
+        fetch("/api/warehouse/slips?pageSize=50"),
+        fetch("/api/procurement/orders?pageSize=50"),
       ]);
-      const [dData, pData, iData, partData] = await Promise.all([
+      const [dData, pData, iData, partData, sData, poData] = await Promise.all([
         dRes.json(),
         pRes.json(),
         iRes.json(),
         partRes.json(),
+        sRes.ok ? sRes.json() : { items: [] },
+        poRes.ok ? poRes.json() : { items: [] },
       ]);
       setDebts(dData.items ?? []);
       setPayments(pData.items ?? []);
       setInvoices(iData.items ?? []);
       setPartners(partData.items ?? []);
+      setSlips(sData.items ?? []);
+      setPos(poData.items ?? []);
       const openDebt = ((dData.items ?? []) as DebtRow[]).find((d) => !d.isFinanciallyClosed);
       if (openDebt) setSelDebtId((prev) => prev || openDebt.id);
     } catch {
@@ -127,6 +161,31 @@ export function AccountingModule() {
       setError("Mất kết nối máy chủ.");
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function uploadFinanceFile(entityType: "PAYMENT_SLIP" | "INVOICE_DOC", entityId: string, file: File) {
+    setUploadingId(entityId);
+    setError(null);
+    setNotice(null);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      fd.append("entityType", entityType);
+      fd.append("entityId", entityId);
+      fd.append("accessScope", "FINANCE_CONFIDENTIAL");
+      const res = await fetch("/api/files/upload", { method: "POST", body: fd });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error ?? "Tải chứng từ tài chính thất bại.");
+        return;
+      }
+      setNotice(`Đã đính kèm chứng từ "${file.name}" (FINANCE_CONFIDENTIAL).`);
+      await loadAll();
+    } catch {
+      setError("Lỗi kết nối khi tải chứng từ.");
+    } finally {
+      setUploadingId(null);
     }
   }
 
@@ -306,9 +365,9 @@ export function AccountingModule() {
               <thead className="border-b border-[#dce3d5] bg-[#f4f7f1] text-[#3e5629]">
                 <tr>
                   <th className="px-3 py-2">Mã TT</th>
-                  <th className="px-3 py-2">Đối tượng</th>
-                  <th className="px-3 py-2">Loại / Ngày</th>
+                  <th className="px-3 py-2">Đối tượng / Ngày</th>
                   <th className="px-3 py-2 text-right">Số tiền</th>
+                  <th className="px-3 py-2">Ủy nhiệm chi (UNC)</th>
                   <th className="px-3 py-2">Trạng thái</th>
                   <th className="px-3 py-2 text-right">Xác nhận Kế toán</th>
                 </tr>
@@ -317,26 +376,90 @@ export function AccountingModule() {
                 {payments.map((p) => (
                   <tr key={p.id}>
                     <td className="px-3 py-2 font-mono font-semibold">{p.code}</td>
-                    <td className="px-3 py-2">[{p.debtType}] {p.partnerName}</td>
-                    <td className="px-3 py-2">{p.paymentKind} • {p.paymentDate}</td>
+                    <td className="px-3 py-2">
+                      <div>[{p.debtType}] {p.partnerName}</div>
+                      <div className="text-[10px] text-[#526071]">{p.paymentKind} • {p.paymentDate}</div>
+                    </td>
                     <td className="px-3 py-2 text-right font-mono font-semibold">{Number(p.amount).toLocaleString("vi-VN")} đ</td>
-                    <td className="px-3 py-2">{p.status}</td>
+                    <td className="px-3 py-2">
+                      <div className="flex flex-wrap items-center gap-1">
+                        {(p.files ?? []).map((f) => (
+                          <a
+                            key={f.id}
+                            href={`/api/files/${f.id}/download`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 rounded border border-[#dce3d5] bg-[#f8faf6] px-1.5 py-0.5 text-[10px] text-blue-700 hover:underline"
+                          >
+                            <FileText className="h-3 w-3" /> {f.originalName}
+                          </a>
+                        ))}
+                        <label className="inline-flex cursor-pointer items-center gap-1 rounded border border-[#3e5629] px-1.5 py-0.5 text-[10px] font-semibold text-[#3e5629] hover:bg-[#f4f7f1]">
+                          <Upload className="h-3 w-3" />
+                          {uploadingId === p.id ? "..." : "UNC"}
+                          <input
+                            type="file"
+                            className="hidden"
+                            disabled={uploadingId === p.id}
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              if (file) void uploadFinanceFile("PAYMENT_SLIP", p.id, file);
+                              e.target.value = "";
+                            }}
+                          />
+                        </label>
+                      </div>
+                    </td>
+                    <td className="px-3 py-2">
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                          p.status === "REJECTED"
+                            ? "bg-red-100 text-red-700"
+                            : p.status === "CONFIRMED"
+                              ? "bg-emerald-100 text-emerald-800"
+                              : "bg-amber-50 text-amber-800"
+                        }`}
+                      >
+                        {p.status}
+                      </span>
+                      {p.status === "REJECTED" && p.notes && (
+                        <div className="mt-0.5 text-[10px] text-red-700">Lý do: {p.notes}</div>
+                      )}
+                    </td>
                     <td className="px-3 py-2 text-right">
                       {p.status === "RECORDED" && (
-                        <button
-                          type="button"
-                          disabled={submitting}
-                          onClick={() =>
-                            void apiPost(
-                              `/api/accounting/payments/${p.id}/confirm`,
-                              { version: p.version },
-                              `Kế toán đã xác nhận ${p.code} và cập nhật số dư công nợ.`
-                            )
-                          }
-                          className="rounded bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white"
-                        >
-                          Xác nhận
-                        </button>
+                        <div className="inline-flex gap-1.5">
+                          <button
+                            type="button"
+                            disabled={submitting}
+                            onClick={() =>
+                              void apiPost(
+                                `/api/accounting/payments/${p.id}/confirm`,
+                                { version: p.version, decision: "CONFIRM" },
+                                `Kế toán đã xác nhận ${p.code} và cập nhật số dư công nợ.`
+                              )
+                            }
+                            className="rounded bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white"
+                          >
+                            Xác nhận
+                          </button>
+                          <button
+                            type="button"
+                            disabled={submitting}
+                            onClick={() => {
+                              const reason = window.prompt(`Nhập lý do từ chối chứng từ ${p.code}:`);
+                              if (!reason || reason.trim().length < 5) return;
+                              void apiPost(
+                                `/api/accounting/payments/${p.id}/confirm`,
+                                { version: p.version, decision: "REJECT", rejectionReason: reason.trim() },
+                                `Đã từ chối chứng từ thanh toán ${p.code}.`
+                              );
+                            }}
+                            className="inline-flex items-center gap-0.5 rounded border border-red-300 px-2 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-50"
+                          >
+                            <XCircle className="h-3 w-3" /> Từ chối
+                          </button>
+                        </div>
                       )}
                     </td>
                   </tr>
@@ -357,25 +480,55 @@ export function AccountingModule() {
                 "/api/accounting/invoices",
                 {
                   direction: invDir,
+                  deliverySlipId: invDir === "AR_CUSTOMER" ? invPgId || null : null,
+                  purchaseOrderId: invDir === "AP_SUPPLIER" ? invPoId || null : null,
                   invoiceNumber: invNumber,
                   invoiceDate: today,
                   invoiceAmount: Number(invAmount),
                   status: "ISSUED",
                 },
-                `Đã ghi nhận hóa đơn ${invNumber}.`
+                `Đã ghi nhận hóa đơn ${invNumber} & đối soát giá trị.`
               );
               setInvNumber("");
             }}
-            className="grid gap-2 rounded-xl border border-[#dce3d5] bg-white p-3.5 md:grid-cols-5"
+            className="grid gap-2 rounded-xl border border-[#dce3d5] bg-white p-3.5 md:grid-cols-6"
           >
             <select value={invDir} onChange={(e) => setInvDir(e.target.value as "AR_CUSTOMER" | "AP_SUPPLIER")} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs">
               <option value="AR_CUSTOMER">Hóa đơn đầu ra (KH)</option>
               <option value="AP_SUPPLIER">Hóa đơn đầu vào (NCC)</option>
             </select>
-            <input required value={invNumber} onChange={(e) => setInvNumber(e.target.value)} placeholder="Số hóa đơn VAT*" className="rounded-md border border-[#dce3d5] px-2.5 py-1.5 text-xs md:col-span-2" />
+
+            {invDir === "AR_CUSTOMER" ? (
+              <select value={invPgId} onChange={(e) => setInvPgId(e.target.value)} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs md:col-span-2">
+                <option value="">-- Liên kết Phiếu giao hàng (PGH) --</option>
+                {slips.map((s) => (
+                  <option key={s.id} value={s.id}>{s.code} ({s.deliveryDate})</option>
+                ))}
+              </select>
+            ) : (
+              <select
+                value={invPoId}
+                onChange={(e) => {
+                  const id = e.target.value;
+                  setInvPoId(id);
+                  const found = pos.find((x) => x.id === id);
+                  if (found) setInvAmount(String(Number(found.grandTotal)));
+                }}
+                className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs md:col-span-2"
+              >
+                <option value="">-- Liên kết Đơn mua hàng (PO) --</option>
+                {pos.map((po) => (
+                  <option key={po.id} value={po.id}>
+                    {po.code} — {po.supplierName} ({Number(po.grandTotal).toLocaleString("vi-VN")} đ)
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <input required value={invNumber} onChange={(e) => setInvNumber(e.target.value)} placeholder="Số hóa đơn VAT*" className="rounded-md border border-[#dce3d5] px-2.5 py-1.5 text-xs" />
             <input type="number" min="0" value={invAmount} onChange={(e) => setInvAmount(e.target.value)} placeholder="Giá trị HĐ" className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs" />
             <button type="submit" disabled={submitting} className="rounded-md bg-[#3e5629] px-3 py-1.5 text-xs font-semibold text-white">
-              Lưu Hóa đơn
+              Lưu &amp; Đối soát
             </button>
           </form>
 
@@ -383,20 +536,56 @@ export function AccountingModule() {
             <table className="w-full text-left text-xs">
               <thead className="border-b border-[#dce3d5] bg-[#f4f7f1] text-[#3e5629]">
                 <tr>
-                  <th className="px-3 py-2">Mã</th>
-                  <th className="px-3 py-2">Số Hóa đơn</th>
-                  <th className="px-3 py-2">Ngày HĐ</th>
+                  <th className="px-3 py-2">Mã / Chứng từ gốc</th>
+                  <th className="px-3 py-2">Số Hóa đơn / Ngày</th>
                   <th className="px-3 py-2 text-right">Giá trị</th>
-                  <th className="px-3 py-2">Trạng thái</th>
+                  <th className="px-3 py-2">HĐĐT (PDF/XML)</th>
+                  <th className="px-3 py-2">Trạng thái đối soát</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#eef2ea]">
                 {invoices.map((i) => (
                   <tr key={i.id}>
-                    <td className="px-3 py-2 font-mono font-semibold">{i.code}</td>
-                    <td className="px-3 py-2 font-mono">{i.invoiceNumber}</td>
-                    <td className="px-3 py-2">{i.invoiceDate}</td>
+                    <td className="px-3 py-2">
+                      <div className="font-mono font-semibold">{i.code}</div>
+                      <div className="text-[10px] text-[#526071]">
+                        {i.pgCode ? `PGH: ${i.pgCode}` : i.poCode ? `PO: ${i.poCode}` : i.direction}
+                      </div>
+                    </td>
+                    <td className="px-3 py-2">
+                      <div className="font-mono">{i.invoiceNumber}</div>
+                      <div className="text-[10px] text-[#526071]">{i.invoiceDate}</div>
+                    </td>
                     <td className="px-3 py-2 text-right font-mono">{Number(i.invoiceAmount).toLocaleString("vi-VN")} đ</td>
+                    <td className="px-3 py-2">
+                      <div className="flex flex-wrap items-center gap-1">
+                        {(i.files ?? []).map((f) => (
+                          <a
+                            key={f.id}
+                            href={`/api/files/${f.id}/download`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 rounded border border-[#dce3d5] bg-[#f8faf6] px-1.5 py-0.5 text-[10px] text-blue-700 hover:underline"
+                          >
+                            <FileText className="h-3 w-3" /> {f.originalName}
+                          </a>
+                        ))}
+                        <label className="inline-flex cursor-pointer items-center gap-1 rounded border border-[#3e5629] px-1.5 py-0.5 text-[10px] font-semibold text-[#3e5629] hover:bg-[#f4f7f1]">
+                          <Upload className="h-3 w-3" />
+                          {uploadingId === i.id ? "..." : "Tải HĐ"}
+                          <input
+                            type="file"
+                            className="hidden"
+                            disabled={uploadingId === i.id}
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              if (file) void uploadFinanceFile("INVOICE_DOC", i.id, file);
+                              e.target.value = "";
+                            }}
+                          />
+                        </label>
+                      </div>
+                    </td>
                     <td className="px-3 py-2">
                       {i.status}
                       {i.isAmountMismatch && (

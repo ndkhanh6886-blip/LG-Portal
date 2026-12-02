@@ -13,6 +13,9 @@ import {
   Upload,
   FlaskConical,
   FileText,
+  Trash2,
+  Printer,
+  XCircle,
 } from "lucide-react";
 
 interface PartnerRow {
@@ -186,13 +189,14 @@ export function SalesModule() {
   const [custName, setCustName] = useState("");
   const [custTax, setCustTax] = useState("");
 
-  // QT/SO quick form
+  // QT/SO multi-line form
   const [docPartnerId, setDocPartnerId] = useState("");
-  const [docProdId, setDocProdId] = useState("");
-  const [docQty, setDocQty] = useState("1");
-  const [docPrice, setDocPrice] = useState("0");
+  const [docLines, setDocLines] = useState<Array<{ productId: string; quantity: string; unitPrice: string }>>([
+    { productId: "", quantity: "1", unitPrice: "0" },
+  ]);
   const [docVat, setDocVat] = useState("10");
   const [soType, setSoType] = useState("STANDARD");
+  const [printQt, setPrintQt] = useState<QuotationRow | null>(null);
 
   // Pipeline Opportunity creation form (Bước 1 — Tìm hiểu thông tin)
   const [oppTitle, setOppTitle] = useState("");
@@ -248,8 +252,15 @@ export function SalesModule() {
       setPipeline(pipes);
       if (cData.items?.[0]) setDocPartnerId((prev) => prev || cData.items[0].id);
       if (pData.items?.[0]) {
-        setDocProdId((prev) => prev || pData.items[0].id);
-        setOppProdId((prev) => prev || pData.items[0].id);
+        const firstProd = pData.items[0] as ProductRow;
+        setDocLines((prev) =>
+          prev.map((l, idx) =>
+            idx === 0 && !l.productId
+              ? { ...l, productId: firstProd.id, unitPrice: firstProd.defaultPrice ?? "0" }
+              : l
+          )
+        );
+        setOppProdId((prev) => prev || firstProd.id);
       }
       if (pipes.length > 0 && pipes[0]) {
         const firstId = pipes[0].id;
@@ -397,13 +408,30 @@ export function SalesModule() {
       )}
 
       {/* ORDERS TAB */}
-      {subTab === "orders" && (
+      {subTab === "orders" && (() => {
+        const sub = docLines.reduce((s, l) => s + (Number(l.quantity) || 0) * (Number(l.unitPrice) || 0), 0);
+        const total = sub * (1 + (Number(docVat) || 0) / 100);
+        return (
         <div className="space-y-3">
           <form
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault();
-              const prod = products.find((p) => p.id === docProdId);
-              void apiAction(
+              const validItems = docLines
+                .filter((l) => l.productId && Number(l.quantity) > 0)
+                .map((l) => {
+                  const prod = products.find((p) => p.id === l.productId);
+                  return {
+                    productId: l.productId,
+                    unit: prod?.unit ?? "Cái",
+                    quantity: Number(l.quantity),
+                    unitPrice: Number(l.unitPrice) || 0,
+                  };
+                });
+              if (validItems.length === 0) {
+                setError("Cần ít nhất 1 dòng sản phẩm hợp lệ.");
+                return;
+              }
+              await apiAction(
                 "/api/sales/orders",
                 "POST",
                 {
@@ -411,42 +439,132 @@ export function SalesModule() {
                   partnerId: docPartnerId,
                   orderType: soType,
                   vatRate: Number(docVat),
-                  items: [
-                    {
-                      productId: docProdId,
-                      unit: prod?.unit ?? "Cái",
-                      quantity: Number(docQty),
-                      unitPrice: Number(docPrice),
-                    },
-                  ],
+                  items: validItems,
                 },
-                "Đã tạo đơn hàng SO mới."
+                `Đã tạo đơn hàng SO mới (${validItems.length} dòng sản phẩm).`
               );
             }}
-            className="grid gap-2 rounded-xl border border-[#dce3d5] bg-white p-3.5 md:grid-cols-7"
+            className="space-y-2.5 rounded-xl border border-[#dce3d5] bg-white p-3.5"
           >
-            <select value={docPartnerId} onChange={(e) => setDocPartnerId(e.target.value)} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs md:col-span-2">
-              <option value="">-- Chọn Khách hàng --</option>
-              {customers.map((c) => (
-                <option key={c.id} value={c.id}>{c.code} — {c.name}</option>
+            <div className="grid gap-2 md:grid-cols-4">
+              <select value={docPartnerId} onChange={(e) => setDocPartnerId(e.target.value)} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs md:col-span-2">
+                <option value="">-- Chọn Khách hàng --</option>
+                {customers.map((c) => (
+                  <option key={c.id} value={c.id}>{c.code} — {c.name}</option>
+                ))}
+              </select>
+              <select value={soType} onChange={(e) => setSoType(e.target.value)} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs">
+                {Object.entries(ORDER_TYPE_LABELS).map(([k, v]) => (
+                  <option key={k} value={k}>{v}</option>
+                ))}
+              </select>
+              <select value={docVat} onChange={(e) => setDocVat(e.target.value)} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs">
+                <option value="0">VAT 0%</option>
+                <option value="5">VAT 5% (TBYT)</option>
+                <option value="8">VAT 8%</option>
+                <option value="10">VAT 10%</option>
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              {docLines.map((line, idx) => (
+                <div key={idx} className="grid gap-2 md:grid-cols-12">
+                  <select
+                    value={line.productId}
+                    onChange={(e) => {
+                      const pid = e.target.value;
+                      const prod = products.find((p) => p.id === pid);
+                      setDocLines((prev) =>
+                        prev.map((x, i) =>
+                          i === idx
+                            ? {
+                                ...x,
+                                productId: pid,
+                                unitPrice:
+                                  soType === "DEMO" || soType === "COMPENSATION"
+                                    ? "0"
+                                    : (prod?.defaultPrice ?? x.unitPrice),
+                              }
+                            : x
+                        )
+                      );
+                    }}
+                    className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs md:col-span-6"
+                  >
+                    <option value="">-- Chọn hàng / dịch vụ --</option>
+                    {products.map((p) => (
+                      <option key={p.id} value={p.id}>{p.sku} — {p.name}</option>
+                    ))}
+                  </select>
+                  <input
+                    type="number"
+                    min="1"
+                    value={line.quantity}
+                    onChange={(e) =>
+                      setDocLines((prev) =>
+                        prev.map((x, i) => (i === idx ? { ...x, quantity: e.target.value } : x))
+                      )
+                    }
+                    placeholder="SL"
+                    className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs md:col-span-2"
+                  />
+                  <input
+                    type="number"
+                    min="0"
+                    value={line.unitPrice}
+                    onChange={(e) =>
+                      setDocLines((prev) =>
+                        prev.map((x, i) => (i === idx ? { ...x, unitPrice: e.target.value } : x))
+                      )
+                    }
+                    placeholder="Đơn giá (0đ OK)"
+                    className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs md:col-span-3"
+                  />
+                  <button
+                    type="button"
+                    disabled={docLines.length <= 1}
+                    onClick={() => setDocLines((prev) => prev.filter((_, i) => i !== idx))}
+                    className="inline-flex items-center justify-center rounded-md border border-[#dce3d5] text-[#526071] hover:bg-red-50 hover:text-red-700 disabled:opacity-30"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               ))}
-            </select>
-            <select value={soType} onChange={(e) => setSoType(e.target.value)} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs">
-              {Object.entries(ORDER_TYPE_LABELS).map(([k, v]) => (
-                <option key={k} value={k}>{v}</option>
-              ))}
-            </select>
-            <select value={docProdId} onChange={(e) => setDocProdId(e.target.value)} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs">
-              <option value="">-- Chọn hàng --</option>
-              {products.map((p) => (
-                <option key={p.id} value={p.id}>{p.sku} — {p.name}</option>
-              ))}
-            </select>
-            <input type="number" min="1" value={docQty} onChange={(e) => setDocQty(e.target.value)} placeholder="SL" className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs" />
-            <input type="number" min="0" value={docPrice} onChange={(e) => setDocPrice(e.target.value)} placeholder="Đơn giá (0đ OK)" className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs" />
-            <button type="submit" disabled={submitting || !docPartnerId || !docProdId} className="inline-flex items-center justify-center gap-1 rounded-md bg-[#3e5629] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#2f431f] disabled:opacity-50">
-              <Plus className="h-3.5 w-3.5" /> Lập SO
-            </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() =>
+                  setDocLines((prev) => [
+                    ...prev,
+                    {
+                      productId: products[0]?.id ?? "",
+                      quantity: "1",
+                      unitPrice: products[0]?.defaultPrice ?? "0",
+                    },
+                  ])
+                }
+                className="inline-flex items-center gap-1 rounded-md border border-[#3e5629] px-2.5 py-1 text-xs font-semibold text-[#3e5629] hover:bg-[#f4f7f1]"
+              >
+                <Plus className="h-3.5 w-3.5" /> Thêm dòng hàng
+              </button>
+              <div className="flex items-center gap-3">
+                <span className="text-xs text-[#526071]">
+                  Tổng cộng (gồm VAT {docVat}%):{" "}
+                  <strong className="font-mono text-[#3e5629]">
+                    {Math.round(total).toLocaleString("vi-VN")} ₫
+                  </strong>
+                </span>
+                <button
+                  type="submit"
+                  disabled={submitting || !docPartnerId}
+                  className="inline-flex items-center gap-1 rounded-md bg-[#3e5629] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#2f431f] disabled:opacity-50"
+                >
+                  <Plus className="h-3.5 w-3.5" /> Lập SO
+                </button>
+              </div>
+            </div>
           </form>
 
           <div className="flex flex-wrap gap-2">
@@ -470,7 +588,7 @@ export function SalesModule() {
               <thead className="border-b border-[#dce3d5] bg-[#f4f7f1] text-[#3e5629]">
                 <tr>
                   <th className="px-3 py-2">Mã SO</th>
-                  <th className="px-3 py-2">Khách hàng</th>
+                  <th className="px-3 py-2">Khách hàng / Sản phẩm</th>
                   <th className="px-3 py-2">Loại đơn</th>
                   <th className="px-3 py-2">Duyệt / Giao hàng</th>
                   <th className="px-3 py-2 text-right">Tổng tiền</th>
@@ -481,7 +599,12 @@ export function SalesModule() {
                 {orders.map((o) => (
                   <tr key={o.id} className="hover:bg-[#f8faf6]">
                     <td className="px-3 py-2 font-mono font-semibold">{o.code}</td>
-                    <td className="px-3 py-2">{o.partnerName}</td>
+                    <td className="px-3 py-2">
+                      <div className="font-medium">{o.partnerName}</div>
+                      <div className="text-[10px] text-[#526071]">
+                        {o.items.map((i) => `${i.sku} × ${Number(i.quantity)}`).join(", ")}
+                      </div>
+                    </td>
                     <td className="px-3 py-2">{ORDER_TYPE_LABELS[o.orderType] ?? o.orderType}</td>
                     <td className="px-3 py-2 text-[11px]">
                       {o.approvalStatus} • {o.fulfillmentStatus}
@@ -490,23 +613,42 @@ export function SalesModule() {
                       {Number(o.grandTotal).toLocaleString("vi-VN")} đ
                     </td>
                     <td className="px-3 py-2 text-right">
-                      <div className="inline-flex gap-1.5">
+                      <div className="inline-flex flex-wrap justify-end gap-1.5">
                         {o.approvalStatus === "PENDING" && (
-                          <button
-                            type="button"
-                            disabled={submitting}
-                            onClick={() =>
-                              void apiAction(
-                                `/api/sales/orders/${o.id}`,
-                                "PATCH",
-                                { action: "approve", version: o.version },
-                                `Đã duyệt đơn ${o.code}.`
-                              )
-                            }
-                            className="rounded bg-emerald-700 px-2 py-0.5 text-[11px] font-semibold text-white"
-                          >
-                            Duyệt
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              disabled={submitting}
+                              onClick={() =>
+                                void apiAction(
+                                  `/api/sales/orders/${o.id}`,
+                                  "PATCH",
+                                  { action: "approve", version: o.version },
+                                  `Đã duyệt đơn ${o.code}.`
+                                )
+                              }
+                              className="rounded bg-emerald-700 px-2 py-0.5 text-[11px] font-semibold text-white"
+                            >
+                              Duyệt
+                            </button>
+                            <button
+                              type="button"
+                              disabled={submitting}
+                              onClick={() => {
+                                const reason = window.prompt(`Nhập lý do từ chối đơn ${o.code}:`);
+                                if (!reason || reason.trim().length < 2) return;
+                                void apiAction(
+                                  `/api/sales/orders/${o.id}`,
+                                  "PATCH",
+                                  { action: "reject", version: o.version, reason: reason.trim() },
+                                  `Đã từ chối đơn ${o.code}.`
+                                );
+                              }}
+                              className="inline-flex items-center gap-0.5 rounded border border-red-300 px-2 py-0.5 text-[11px] font-semibold text-red-700 hover:bg-red-50"
+                            >
+                              <XCircle className="h-3 w-3" /> Từ chối
+                            </button>
+                          </>
                         )}
                         {o.fulfillmentStatus === "UNDELIVERED" && o.orderType !== "RETURN_RMA" && (
                           <button
@@ -548,61 +690,162 @@ export function SalesModule() {
             </table>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* QUOTATIONS TAB */}
-      {subTab === "quotations" && (
+      {subTab === "quotations" && (() => {
+        const sub = docLines.reduce((s, l) => s + (Number(l.quantity) || 0) * (Number(l.unitPrice) || 0), 0);
+        const total = sub * (1 + (Number(docVat) || 0) / 100);
+        return (
         <div className="space-y-3">
           <form
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault();
-              const prod = products.find((p) => p.id === docProdId);
-              void apiAction(
+              const validItems = docLines
+                .filter((l) => l.productId && Number(l.quantity) > 0)
+                .map((l) => {
+                  const prod = products.find((p) => p.id === l.productId);
+                  return {
+                    productId: l.productId,
+                    unit: prod?.unit ?? "Cái",
+                    quantity: Number(l.quantity),
+                    unitPrice: Number(l.unitPrice) || 0,
+                  };
+                });
+              if (validItems.length === 0) {
+                setError("Cần ít nhất 1 dòng sản phẩm hợp lệ.");
+                return;
+              }
+              await apiAction(
                 "/api/sales/quotations",
                 "POST",
                 {
                   mode: "create",
                   partnerId: docPartnerId,
                   vatRate: Number(docVat),
-                  items: [
-                    {
-                      productId: docProdId,
-                      unit: prod?.unit ?? "Cái",
-                      quantity: Number(docQty),
-                      unitPrice: Number(docPrice),
-                    },
-                  ],
+                  items: validItems,
                 },
-                "Đã tạo báo giá QT mới."
+                `Đã tạo báo giá QT mới (${validItems.length} dòng sản phẩm).`
               );
             }}
-            className="grid gap-2 rounded-xl border border-[#dce3d5] bg-white p-3.5 md:grid-cols-6"
+            className="no-print space-y-2.5 rounded-xl border border-[#dce3d5] bg-white p-3.5"
           >
-            <select value={docPartnerId} onChange={(e) => setDocPartnerId(e.target.value)} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs md:col-span-2">
-              <option value="">-- Chọn Khách hàng --</option>
-              {customers.map((c) => (
-                <option key={c.id} value={c.id}>{c.code} — {c.name}</option>
+            <div className="grid gap-2 md:grid-cols-3">
+              <select value={docPartnerId} onChange={(e) => setDocPartnerId(e.target.value)} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs md:col-span-2">
+                <option value="">-- Chọn Khách hàng --</option>
+                {customers.map((c) => (
+                  <option key={c.id} value={c.id}>{c.code} — {c.name}</option>
+                ))}
+              </select>
+              <select value={docVat} onChange={(e) => setDocVat(e.target.value)} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs">
+                <option value="0">Thuế VAT 0%</option>
+                <option value="5">Thuế VAT 5% (TBYT)</option>
+                <option value="8">Thuế VAT 8%</option>
+                <option value="10">Thuế VAT 10%</option>
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              {docLines.map((line, idx) => (
+                <div key={idx} className="grid gap-2 md:grid-cols-12">
+                  <select
+                    value={line.productId}
+                    onChange={(e) => {
+                      const pid = e.target.value;
+                      const prod = products.find((p) => p.id === pid);
+                      setDocLines((prev) =>
+                        prev.map((x, i) =>
+                          i === idx
+                            ? { ...x, productId: pid, unitPrice: prod?.defaultPrice ?? x.unitPrice }
+                            : x
+                        )
+                      );
+                    }}
+                    className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs md:col-span-6"
+                  >
+                    <option value="">-- Chọn thiết bị / phụ kiện / dịch vụ --</option>
+                    {products.map((p) => (
+                      <option key={p.id} value={p.id}>{p.sku} — {p.name}</option>
+                    ))}
+                  </select>
+                  <input
+                    type="number"
+                    min="1"
+                    value={line.quantity}
+                    onChange={(e) =>
+                      setDocLines((prev) =>
+                        prev.map((x, i) => (i === idx ? { ...x, quantity: e.target.value } : x))
+                      )
+                    }
+                    placeholder="SL"
+                    className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs md:col-span-2"
+                  />
+                  <input
+                    type="number"
+                    min="0"
+                    value={line.unitPrice}
+                    onChange={(e) =>
+                      setDocLines((prev) =>
+                        prev.map((x, i) => (i === idx ? { ...x, unitPrice: e.target.value } : x))
+                      )
+                    }
+                    placeholder="Đơn giá"
+                    className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs md:col-span-3"
+                  />
+                  <button
+                    type="button"
+                    disabled={docLines.length <= 1}
+                    onClick={() => setDocLines((prev) => prev.filter((_, i) => i !== idx))}
+                    className="inline-flex items-center justify-center rounded-md border border-[#dce3d5] text-[#526071] hover:bg-red-50 hover:text-red-700 disabled:opacity-30"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               ))}
-            </select>
-            <select value={docProdId} onChange={(e) => setDocProdId(e.target.value)} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs">
-              <option value="">-- Chọn hàng --</option>
-              {products.map((p) => (
-                <option key={p.id} value={p.id}>{p.sku} — {p.name}</option>
-              ))}
-            </select>
-            <input type="number" min="1" value={docQty} onChange={(e) => setDocQty(e.target.value)} placeholder="SL" className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs" />
-            <input type="number" min="0" value={docPrice} onChange={(e) => setDocPrice(e.target.value)} placeholder="Đơn giá" className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs" />
-            <button type="submit" disabled={submitting || !docPartnerId || !docProdId} className="inline-flex items-center justify-center gap-1 rounded-md bg-[#3e5629] px-3 py-1.5 text-xs font-semibold text-white">
-              <Plus className="h-3.5 w-3.5" /> Lập QT
-            </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() =>
+                  setDocLines((prev) => [
+                    ...prev,
+                    {
+                      productId: products[0]?.id ?? "",
+                      quantity: "1",
+                      unitPrice: products[0]?.defaultPrice ?? "0",
+                    },
+                  ])
+                }
+                className="inline-flex items-center gap-1 rounded-md border border-[#3e5629] px-2.5 py-1 text-xs font-semibold text-[#3e5629] hover:bg-[#f4f7f1]"
+              >
+                <Plus className="h-3.5 w-3.5" /> Thêm dòng báo giá
+              </button>
+              <div className="flex items-center gap-3">
+                <span className="text-xs text-[#526071]">
+                  Tổng báo giá (gồm VAT {docVat}%):{" "}
+                  <strong className="font-mono text-[#3e5629]">
+                    {Math.round(total).toLocaleString("vi-VN")} ₫
+                  </strong>
+                </span>
+                <button
+                  type="submit"
+                  disabled={submitting || !docPartnerId}
+                  className="inline-flex items-center gap-1 rounded-md bg-[#3e5629] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#2f431f] disabled:opacity-50"
+                >
+                  <Plus className="h-3.5 w-3.5" /> Lập QT
+                </button>
+              </div>
+            </div>
           </form>
 
-          <div className="overflow-x-auto rounded-xl border border-[#dce3d5] bg-white">
+          <div className="no-print overflow-x-auto rounded-xl border border-[#dce3d5] bg-white">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-[#dce3d5] bg-[#f4f7f1] text-[#3e5629]">
                 <tr>
                   <th className="px-3 py-2">Mã QT</th>
-                  <th className="px-3 py-2">Khách hàng</th>
+                  <th className="px-3 py-2">Khách hàng / Hạng mục</th>
                   <th className="px-3 py-2">Trạng thái</th>
                   <th className="px-3 py-2 text-right">Tổng tiền (gồm VAT)</th>
                   <th className="px-3 py-2 text-right">Thao tác</th>
@@ -612,13 +855,25 @@ export function SalesModule() {
                 {quotations.map((q) => (
                   <tr key={q.id} className="hover:bg-[#f8faf6]">
                     <td className="px-3 py-2 font-mono font-semibold">{q.code}</td>
-                    <td className="px-3 py-2">{q.partnerName}</td>
+                    <td className="px-3 py-2">
+                      <div className="font-medium">{q.partnerName}</div>
+                      <div className="text-[10px] text-[#526071]">
+                        {q.items.map((i) => `${i.sku} × ${Number(i.quantity)}`).join(", ")}
+                      </div>
+                    </td>
                     <td className="px-3 py-2">{q.status}</td>
                     <td className="px-3 py-2 text-right font-mono font-semibold">
                       {Number(q.grandTotal).toLocaleString("vi-VN")} đ
                     </td>
                     <td className="px-3 py-2 text-right">
-                      <div className="inline-flex gap-1.5">
+                      <div className="inline-flex flex-wrap justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setPrintQt(q)}
+                          className="inline-flex items-center gap-1 rounded border border-[#3e5629] px-2 py-0.5 text-[11px] font-semibold text-[#3e5629] hover:bg-[#f4f7f1]"
+                        >
+                          <Printer className="h-3 w-3" /> In A4
+                        </button>
                         <button
                           type="button"
                           disabled={submitting}
@@ -656,8 +911,113 @@ export function SalesModule() {
               </tbody>
             </table>
           </div>
+
+          {/* Official A4 Quotation Print Preview */}
+          {printQt && (
+            <div className="rounded-xl border-2 border-[#3e5629] bg-white p-6 shadow-sm">
+              <div className="no-print mb-4 flex items-center justify-between border-b border-[#eef2ea] pb-2">
+                <span className="text-xs font-bold text-[#3e5629]">
+                  Bản xem trước In A4 — Báo giá {printQt.code}
+                </span>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-1 rounded bg-[#3e5629] px-3 py-1 text-xs font-semibold text-white"
+                  >
+                    <Printer className="h-3.5 w-3.5" /> In / Lưu PDF
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPrintQt(null)}
+                    className="rounded border border-[#dce3d5] px-3 py-1 text-xs"
+                  >
+                    Đóng
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-4 text-xs text-[#121826]">
+                <div className="flex items-start justify-between border-b-2 border-[#3e5629] pb-3">
+                  <div>
+                    <div className="text-base font-bold text-[#3e5629]">
+                      CÔNG TY TNHH KHOA HỌC LỘC GIANG
+                    </div>
+                    <div className="text-[11px] font-semibold text-[#526071]">
+                      LOC GIANG SCIENCE CO., LTD.
+                    </div>
+                    <div className="mt-1 text-[11px] text-[#526071]">
+                      Trụ sở: 53 Đường 26, Phường An Lạc, TP. Hồ Chí Minh • Hotline: (+84) 963 160 771
+                    </div>
+                    <div className="text-[11px] text-[#526071]">
+                      Nhà máy: Lô CNOI.I, Đường T5-2, KCN Lộc Giang, Tỉnh Tây Ninh • info@locgiangscience.com
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div className="text-lg font-bold text-[#3e5629]">BẢNG BÁO GIÁ</div>
+                    <div className="font-mono font-semibold">Số: {printQt.code}</div>
+                  </div>
+                </div>
+
+                <div>
+                  <strong>Kính gửi:</strong> {printQt.partnerName}
+                </div>
+
+                <table className="w-full border-collapse border border-[#dce3d5] text-xs">
+                  <thead className="bg-[#f4f7f1] text-[#3e5629]">
+                    <tr>
+                      <th className="border border-[#dce3d5] px-2 py-1.5 text-center">STT</th>
+                      <th className="border border-[#dce3d5] px-2 py-1.5">Mã hàng</th>
+                      <th className="border border-[#dce3d5] px-2 py-1.5">Tên thiết bị / Hạng mục</th>
+                      <th className="border border-[#dce3d5] px-2 py-1.5 text-right">SL</th>
+                      <th className="border border-[#dce3d5] px-2 py-1.5 text-right">Đơn giá (VNĐ)</th>
+                      <th className="border border-[#dce3d5] px-2 py-1.5 text-right">Thành tiền (VNĐ)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {printQt.items.map((it, i) => (
+                      <tr key={i}>
+                        <td className="border border-[#dce3d5] px-2 py-1.5 text-center">{i + 1}</td>
+                        <td className="border border-[#dce3d5] px-2 py-1.5 font-mono">{it.sku}</td>
+                        <td className="border border-[#dce3d5] px-2 py-1.5">{it.productName}</td>
+                        <td className="border border-[#dce3d5] px-2 py-1.5 text-right font-mono">
+                          {Number(it.quantity)}
+                        </td>
+                        <td className="border border-[#dce3d5] px-2 py-1.5 text-right font-mono">
+                          {Number(it.unitPrice).toLocaleString("vi-VN")}
+                        </td>
+                        <td className="border border-[#dce3d5] px-2 py-1.5 text-right font-mono">
+                          {(Number(it.quantity) * Number(it.unitPrice)).toLocaleString("vi-VN")}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+
+                <div className="ml-auto max-w-xs space-y-1 text-right">
+                  <div>
+                    Tạm tính: <strong className="font-mono">{Number(printQt.subtotal).toLocaleString("vi-VN")} đ</strong>
+                  </div>
+                  <div>
+                    Thuế VAT ({Number(printQt.vatRate)}%):{" "}
+                    <strong className="font-mono">{Number(printQt.vatAmount).toLocaleString("vi-VN")} đ</strong>
+                  </div>
+                  <div className="border-t border-[#3e5629] pt-1 text-sm font-bold text-[#3e5629]">
+                    Tổng thanh toán: {Number(printQt.grandTotal).toLocaleString("vi-VN")} đ
+                  </div>
+                </div>
+
+                <div className="rounded bg-[#f8faf6] p-2.5 text-[11px] text-[#526071]">
+                  <strong>Điều khoản thương mại:</strong> Hiệu lực báo giá 30 ngày • Bảo hành chính
+                  hãng 12 tháng theo tiêu chuẩn ISO 13485 • Kèm chứng nhận xuất xưởng CO/CQ &amp; hướng
+                  dẫn vận hành tại phòng Lab.
+                </div>
+              </div>
+            </div>
+          )}
         </div>
-      )}
+        );
+      })()}
 
       {/* PIPELINE 8 STEPS TAB — CRM OPPORTUNITY + STAGE-GATE WORKBENCH */}
       {subTab === "pipeline" && (
@@ -1082,11 +1442,15 @@ export function SalesModule() {
                               onClick={() => {
                                 setDocPartnerId(selectedPipe.partnerId);
                                 if (selectedPipe.productId) {
-                                  setDocProdId(selectedPipe.productId);
                                   const prod = products.find((p) => p.id === selectedPipe.productId);
-                                  if (prod) setDocPrice(prod.defaultPrice);
+                                  setDocLines([
+                                    {
+                                      productId: selectedPipe.productId,
+                                      quantity: String(Number(selectedPipe.requestedQty) || 1),
+                                      unitPrice: prod?.defaultPrice ?? "0",
+                                    },
+                                  ]);
                                 }
-                                setDocQty(String(Number(selectedPipe.requestedQty) || 1));
                                 setSubTab("quotations");
                                 setNotice(
                                   `Đã điền sẵn thông tin từ ${selectedPipe.code ?? "cơ hội"} sang biểu mẫu Báo giá (QT).`

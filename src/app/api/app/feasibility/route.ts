@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
-import { appFeasibilityReviews, rdProjects } from "@/db/schema";
+import { appFeasibilityReviews, fileAttachments, rdProjects } from "@/db/schema";
 import { requireAuth } from "@/lib/auth/rbac";
 import { writeAuditLog } from "@/lib/audit";
 
@@ -11,13 +11,16 @@ const createFeasibilitySchema = z.object({
   recommendation: z.enum(["FEASIBLE", "NOT_FEASIBLE", "NEED_INFO"]),
   technicalNotes: z.string().optional().nullable(),
   clinicalLabNotes: z.string().optional().nullable(),
+  marketDemand: z.string().optional().nullable(),
+  competitorAnalysis: z.string().optional().nullable(),
+  targetPriceVnd: z.coerce.number().min(0).optional().nullable(),
 });
 
 export async function GET() {
   const auth = await requireAuth("app.ticket.read");
   if ("errorResponse" in auth) return auth.errorResponse;
 
-  const items = await db
+  const rows = await db
     .select({
       id: appFeasibilityReviews.id,
       rdProjectId: appFeasibilityReviews.rdProjectId,
@@ -26,6 +29,9 @@ export async function GET() {
       recommendation: appFeasibilityReviews.recommendation,
       technicalNotes: appFeasibilityReviews.technicalNotes,
       clinicalLabNotes: appFeasibilityReviews.clinicalLabNotes,
+      marketDemand: appFeasibilityReviews.marketDemand,
+      competitorAnalysis: appFeasibilityReviews.competitorAnalysis,
+      targetPriceVnd: appFeasibilityReviews.targetPriceVnd,
       createdAt: appFeasibilityReviews.createdAt,
     })
     .from(appFeasibilityReviews)
@@ -33,7 +39,35 @@ export async function GET() {
     .orderBy(desc(appFeasibilityReviews.createdAt))
     .limit(50);
 
-  return NextResponse.json({ items });
+  const ids = rows.map((r) => r.id);
+  const files =
+    ids.length > 0
+      ? await db
+          .select({
+            id: fileAttachments.id,
+            entityId: fileAttachments.entityId,
+            originalName: fileAttachments.originalName,
+            sizeBytes: fileAttachments.sizeBytes,
+          })
+          .from(fileAttachments)
+          .where(
+            and(
+              eq(fileAttachments.entityType, "APP_FEASIBILITY"),
+              inArray(fileAttachments.entityId, ids)
+            )
+          )
+      : [];
+
+  const filesById = new Map<string, typeof files>();
+  for (const f of files) {
+    const arr = filesById.get(f.entityId) ?? [];
+    arr.push(f);
+    filesById.set(f.entityId, arr);
+  }
+
+  return NextResponse.json({
+    items: rows.map((r) => ({ ...r, files: filesById.get(r.id) ?? [] })),
+  });
 }
 
 export async function POST(req: NextRequest) {
@@ -59,6 +93,12 @@ export async function POST(req: NextRequest) {
       recommendation: parsed.data.recommendation,
       technicalNotes: parsed.data.technicalNotes ?? null,
       clinicalLabNotes: parsed.data.clinicalLabNotes ?? null,
+      marketDemand: parsed.data.marketDemand ?? null,
+      competitorAnalysis: parsed.data.competitorAnalysis ?? null,
+      targetPriceVnd:
+        parsed.data.targetPriceVnd !== undefined && parsed.data.targetPriceVnd !== null
+          ? String(parsed.data.targetPriceVnd)
+          : null,
       reviewedBy: auth.user.id,
     })
     .returning();

@@ -69,6 +69,7 @@ export async function PATCH(
       .update(salesOrders)
       .set({
         approvalStatus: data.action === "approve" ? "APPROVED" : "REJECTED",
+        notes: data.action === "reject" ? data.reason : undefined,
         approvedBy: auth.user.id,
         approvedAt: new Date(),
         updatedBy: auth.user.id,

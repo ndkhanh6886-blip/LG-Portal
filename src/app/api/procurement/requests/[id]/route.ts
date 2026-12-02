@@ -71,6 +71,7 @@ export async function PATCH(
     .update(purchaseRequests)
     .set({
       status: nextStatus,
+      notes: data.action === "reject" || data.action === "cancel" ? data.reason : undefined,
       approvedBy: data.action === "approve" ? auth.user.id : undefined,
       approvedAt: data.action === "approve" ? new Date() : undefined,
       updatedBy: auth.user.id,

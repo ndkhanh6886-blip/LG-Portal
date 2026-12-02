@@ -6,6 +6,7 @@ import { legalContracts, partners } from "@/db/schema";
 import { requireAuth } from "@/lib/auth/rbac";
 import { nextDocumentCode } from "@/lib/sequence";
 import { writeAuditLog } from "@/lib/audit";
+import { getFilesByEntityIds } from "@/lib/files/attach-map";
 
 const createContractSchema = z.object({
   contractType: z.enum([
@@ -50,7 +51,10 @@ export async function GET() {
     .orderBy(desc(legalContracts.createdAt))
     .limit(100);
 
-  return NextResponse.json({ items });
+  const fileMap = await getFilesByEntityIds("LEGAL_CONTRACT", items.map((i) => i.id));
+  return NextResponse.json({
+    items: items.map((i) => ({ ...i, files: fileMap.get(i.id) ?? [] })),
+  });
 }
 
 export async function POST(req: NextRequest) {

@@ -1,7 +1,13 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { Plus, RefreshCw, CheckCircle2, AlertTriangle, Lock } from "lucide-react";
+import { Plus, RefreshCw, CheckCircle2, AlertTriangle, Lock, Upload, FileText, RotateCcw } from "lucide-react";
+
+interface AttachedFile {
+  id: string;
+  originalName: string;
+  sizeBytes: number;
+}
 
 interface ProductOpt {
   id: string;
@@ -25,6 +31,7 @@ interface RegRow {
   licenseNumber: string;
   expiryDate: string | null;
   status: string;
+  files?: AttachedFile[];
 }
 
 interface ContractRow {
@@ -36,7 +43,9 @@ interface ContractRow {
   expiryDate: string | null;
   reviewStatus: string;
   isConfidential: boolean;
+  notes: string | null;
   version: number;
+  files?: AttachedFile[];
 }
 
 const REG_TYPE_LABELS: Record<string, string> = {
@@ -64,6 +73,7 @@ export function LegalModule() {
   const [subTab, setSubTab] = useState<"registrations" | "contracts">("registrations");
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [uploadingId, setUploadingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -137,6 +147,31 @@ export function LegalModule() {
       setError("Mất kết nối máy chủ.");
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function uploadLegalFile(entityType: "LEGAL_REG" | "LEGAL_CONTRACT", entityId: string, file: File) {
+    setUploadingId(entityId);
+    setError(null);
+    setNotice(null);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      fd.append("entityType", entityType);
+      fd.append("entityId", entityId);
+      fd.append("accessScope", entityType === "LEGAL_CONTRACT" ? "LEGAL_CONFIDENTIAL" : "DEPT_ONLY");
+      const res = await fetch("/api/files/upload", { method: "POST", body: fd });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error ?? "Tải tệp hồ sơ pháp lý thất bại.");
+        return;
+      }
+      setNotice(`Đã đính kèm hồ sơ bảo mật "${file.name}".`);
+      await loadAll();
+    } catch {
+      setError("Lỗi kết nối khi tải tệp pháp lý.");
+    } finally {
+      setUploadingId(null);
     }
   }
 
@@ -242,10 +277,9 @@ export function LegalModule() {
                 <tr>
                   <th className="px-3 py-2">Mã</th>
                   <th className="px-3 py-2">Sản phẩm</th>
-                  <th className="px-3 py-2">Loại hồ sơ / Phân loại</th>
-                  <th className="px-3 py-2">Số giấy phép</th>
-                  <th className="px-3 py-2">Ngày hết hạn</th>
-                  <th className="px-3 py-2">Hiệu lực</th>
+                  <th className="px-3 py-2">Loại hồ sơ / Số GP</th>
+                  <th className="px-3 py-2">Hết hạn / Hiệu lực</th>
+                  <th className="px-3 py-2">Bản scan PDF đính kèm</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#eef2ea]">
@@ -253,19 +287,52 @@ export function LegalModule() {
                   <tr key={r.id}>
                     <td className="px-3 py-2 font-mono font-semibold">{r.code}</td>
                     <td className="px-3 py-2">{r.sku} — {r.productName}</td>
-                    <td className="px-3 py-2">{REG_TYPE_LABELS[r.regType] ?? r.regType} ({r.deviceClass})</td>
-                    <td className="px-3 py-2 font-mono">{r.licenseNumber}</td>
-                    <td className="px-3 py-2 font-mono">{r.expiryDate || "Vô thời hạn"}</td>
                     <td className="px-3 py-2">
-                      <span className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
-                        r.status === "EXPIRED"
-                          ? "bg-red-100 text-red-700"
-                          : r.status === "EXPIRING_SOON"
-                            ? "bg-amber-100 text-amber-800"
-                            : "bg-emerald-100 text-emerald-800"
-                      }`}>
+                      <div>{REG_TYPE_LABELS[r.regType] ?? r.regType} ({r.deviceClass})</div>
+                      <div className="font-mono text-[11px] font-semibold text-[#3e5629]">{r.licenseNumber}</div>
+                    </td>
+                    <td className="px-3 py-2">
+                      <div className="font-mono text-[11px]">{r.expiryDate || "Vô thời hạn"}</div>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                          r.status === "EXPIRED"
+                            ? "bg-red-100 text-red-700"
+                            : r.status === "EXPIRING_SOON"
+                              ? "bg-amber-100 text-amber-800"
+                              : "bg-emerald-100 text-emerald-800"
+                        }`}
+                      >
                         {r.status}
                       </span>
+                    </td>
+                    <td className="px-3 py-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {(r.files ?? []).map((f) => (
+                          <a
+                            key={f.id}
+                            href={`/api/files/${f.id}/download`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 rounded border border-[#dce3d5] bg-[#f8faf6] px-2 py-0.5 text-[10px] text-blue-700 hover:underline"
+                          >
+                            <FileText className="h-3 w-3" /> {f.originalName}
+                          </a>
+                        ))}
+                        <label className="inline-flex cursor-pointer items-center gap-1 rounded border border-[#3e5629] px-2 py-0.5 text-[10px] font-semibold text-[#3e5629] hover:bg-[#f4f7f1]">
+                          <Upload className="h-3 w-3" />
+                          {uploadingId === r.id ? "Đang tải..." : "Tải PDF"}
+                          <input
+                            type="file"
+                            className="hidden"
+                            disabled={uploadingId === r.id}
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              if (file) void uploadLegalFile("LEGAL_REG", r.id, file);
+                              e.target.value = "";
+                            }}
+                          />
+                        </label>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -320,8 +387,7 @@ export function LegalModule() {
                 <tr>
                   <th className="px-3 py-2">Mã</th>
                   <th className="px-3 py-2">Hợp đồng / Hồ sơ thầu</th>
-                  <th className="px-3 py-2">Đối tác</th>
-                  <th className="px-3 py-2">Hết hạn</th>
+                  <th className="px-3 py-2">Hồ sơ đính kèm (Bảo mật)</th>
                   <th className="px-3 py-2">Trạng thái rà soát</th>
                   <th className="px-3 py-2 text-right">Phê duyệt Pháp chế</th>
                 </tr>
@@ -335,46 +401,118 @@ export function LegalModule() {
                         {c.isConfidential && <Lock className="h-3 w-3 text-amber-700" />}
                         {c.title}
                       </div>
-                      <div className="text-[11px] text-[#526071]">{CONTRACT_TYPE_LABELS[c.contractType]}</div>
+                      <div className="text-[11px] text-[#526071]">
+                        {CONTRACT_TYPE_LABELS[c.contractType]} • {c.partnerName || "Nội bộ"}
+                        {c.expiryDate && ` • Hết hạn: ${c.expiryDate}`}
+                      </div>
                     </td>
-                    <td className="px-3 py-2">{c.partnerName || "Nội bộ"}</td>
-                    <td className="px-3 py-2 font-mono">{c.expiryDate || "—"}</td>
-                    <td className="px-3 py-2 font-semibold text-[#3e5629]">{c.reviewStatus}</td>
+                    <td className="px-3 py-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {(c.files ?? []).map((f) => (
+                          <a
+                            key={f.id}
+                            href={`/api/files/${f.id}/download`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 rounded border border-[#dce3d5] bg-[#f8faf6] px-2 py-0.5 text-[10px] text-blue-700 hover:underline"
+                          >
+                            <FileText className="h-3 w-3" /> {f.originalName}
+                          </a>
+                        ))}
+                        <label className="inline-flex cursor-pointer items-center gap-1 rounded border border-[#3e5629] px-2 py-0.5 text-[10px] font-semibold text-[#3e5629] hover:bg-[#f4f7f1]">
+                          <Upload className="h-3 w-3" />
+                          {uploadingId === c.id ? "Đang tải..." : "Tải bản scan"}
+                          <input
+                            type="file"
+                            className="hidden"
+                            disabled={uploadingId === c.id}
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              if (file) void uploadLegalFile("LEGAL_CONTRACT", c.id, file);
+                              e.target.value = "";
+                            }}
+                          />
+                        </label>
+                      </div>
+                    </td>
+                    <td className="px-3 py-2">
+                      <span
+                        className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
+                          c.reviewStatus === "REVISION_REQUIRED"
+                            ? "bg-red-100 text-red-700"
+                            : c.reviewStatus === "SIGNED"
+                              ? "bg-emerald-100 text-emerald-800"
+                              : "bg-[#f4f7f1] text-[#3e5629]"
+                        }`}
+                      >
+                        {c.reviewStatus}
+                      </span>
+                      {c.notes && (
+                        <div className="mt-0.5 text-[10px] text-[#526071]">Ghi chú PC: {c.notes}</div>
+                      )}
+                    </td>
                     <td className="px-3 py-2 text-right">
-                      {c.reviewStatus === "PENDING_LEGAL" && (
-                        <button
-                          type="button"
-                          disabled={submitting}
-                          onClick={() =>
-                            void apiCall(
-                              `/api/legal/contracts/${c.id}`,
-                              "PATCH",
-                              { action: "approve_legal", version: c.version },
-                              `Pháp chế đã duyệt ${c.code}.`
-                            )
-                          }
-                          className="rounded bg-emerald-700 px-2.5 py-0.5 text-[11px] font-semibold text-white"
-                        >
-                          Duyệt pháp lý
-                        </button>
-                      )}
-                      {c.reviewStatus === "LEGAL_APPROVED" && (
-                        <button
-                          type="button"
-                          disabled={submitting}
-                          onClick={() =>
-                            void apiCall(
-                              `/api/legal/contracts/${c.id}`,
-                              "PATCH",
-                              { action: "mark_signed", version: c.version },
-                              `Đã xác nhận ký kết ${c.code}.`
-                            )
-                          }
-                          className="rounded bg-[#3e5629] px-2.5 py-0.5 text-[11px] font-semibold text-white"
-                        >
-                          Đánh dấu Đã ký
-                        </button>
-                      )}
+                      <div className="inline-flex flex-wrap justify-end gap-1.5">
+                        {(c.reviewStatus === "PENDING_LEGAL" || c.reviewStatus === "REVISION_REQUIRED") && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={submitting}
+                              onClick={() =>
+                                void apiCall(
+                                  `/api/legal/contracts/${c.id}`,
+                                  "PATCH",
+                                  { action: "approve_legal", version: c.version },
+                                  `Pháp chế đã duyệt ${c.code}.`
+                                )
+                              }
+                              className="rounded bg-emerald-700 px-2.5 py-0.5 text-[11px] font-semibold text-white"
+                            >
+                              Duyệt pháp lý
+                            </button>
+                            <button
+                              type="button"
+                              disabled={submitting}
+                              onClick={() => {
+                                const reason = window.prompt(
+                                  `Nhập ý kiến pháp lý yêu cầu chỉnh sửa ${c.code}:`
+                                );
+                                if (!reason || reason.trim().length < 3) return;
+                                void apiCall(
+                                  `/api/legal/contracts/${c.id}`,
+                                  "PATCH",
+                                  {
+                                    action: "request_revision",
+                                    version: c.version,
+                                    notes: reason.trim(),
+                                  },
+                                  `Đã trả sửa pháp lý cho ${c.code}.`
+                                );
+                              }}
+                              className="inline-flex items-center gap-0.5 rounded border border-red-300 px-2 py-0.5 text-[11px] font-semibold text-red-700 hover:bg-red-50"
+                            >
+                              <RotateCcw className="h-3 w-3" /> Trả sửa
+                            </button>
+                          </>
+                        )}
+                        {c.reviewStatus === "LEGAL_APPROVED" && (
+                          <button
+                            type="button"
+                            disabled={submitting}
+                            onClick={() =>
+                              void apiCall(
+                                `/api/legal/contracts/${c.id}`,
+                                "PATCH",
+                                { action: "mark_signed", version: c.version },
+                                `Đã xác nhận ký kết ${c.code}.`
+                              )
+                            }
+                            className="rounded bg-[#3e5629] px-2.5 py-0.5 text-[11px] font-semibold text-white"
+                          >
+                            Đánh dấu Đã ký
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}

@@ -9,6 +9,8 @@ import { writeAuditLog } from "@/lib/audit";
 
 const confirmPaySchema = z.object({
   version: z.number().int().min(1),
+  decision: z.enum(["CONFIRM", "REJECT"]).default("CONFIRM"),
+  rejectionReason: z.string().trim().optional().nullable(),
 });
 
 export async function POST(
@@ -28,7 +30,43 @@ export async function POST(
 
   const parsed = confirmPaySchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: "Version không hợp lệ." }, { status: 400 });
+    return NextResponse.json({ error: "Dữ liệu xác nhận không hợp lệ." }, { status: 400 });
+  }
+
+  if (parsed.data.decision === "REJECT") {
+    if (!parsed.data.rejectionReason || parsed.data.rejectionReason.length < 5) {
+      return NextResponse.json(
+        { error: "Bắt buộc nhập lý do từ chối chứng từ thanh toán (tối thiểu 5 ký tự)." },
+        { status: 400 }
+      );
+    }
+    const [rejected] = await db
+      .update(payments)
+      .set({
+        status: "REJECTED",
+        notes: parsed.data.rejectionReason,
+        updatedAt: new Date(),
+        version: sql`${payments.version} + 1`,
+      })
+      .where(and(eq(payments.id, id), eq(payments.version, parsed.data.version), eq(payments.status, "RECORDED")))
+      .returning();
+
+    if (!rejected) {
+      return NextResponse.json(
+        { error: "Chứng từ thanh toán không thể từ chối hoặc đã bị thay đổi (409 Conflict)." },
+        { status: 409 }
+      );
+    }
+
+    await writeAuditLog(db, {
+      actorId: auth.user.id,
+      action: "PAYMENT_REJECT",
+      entityType: "PAYMENT",
+      entityId: id,
+      afterJson: { code: rejected.code, reason: parsed.data.rejectionReason },
+    });
+
+    return NextResponse.json({ payment: rejected });
   }
 
   const result = await db.transaction(async (tx) => {
@@ -36,6 +74,9 @@ export async function POST(
     if (!pay) return { error: "Không tìm thấy chứng từ thanh toán.", status: 404 as const };
     if (pay.status === "CONFIRMED") {
       return { error: "Chứng từ thanh toán đã được xác nhận trước đó.", status: 409 as const };
+    }
+    if (pay.status === "REJECTED") {
+      return { error: "Chứng từ thanh toán đã bị từ chối.", status: 409 as const };
     }
 
     const [updatedPay] = await tx
@@ -54,7 +95,6 @@ export async function POST(
       return { error: "Chứng từ thanh toán vừa bị thay đổi (409 Conflict).", status: 409 as const };
     }
 
-    // Lock debt ledger row and recalculate independent paymentStatus & overdueStatus WITHOUT changing dueDate
     const [debt] = await tx
       .select()
       .from(debtLedgers)

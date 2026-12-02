@@ -7,6 +7,7 @@ import { requireAuth } from "@/lib/auth/rbac";
 import { nextDocumentCode } from "@/lib/sequence";
 import { getTodayVietnamDateStr } from "@/lib/accounting/debt-calc";
 import { writeAuditLog } from "@/lib/audit";
+import { getFilesByEntityIds } from "@/lib/files/attach-map";
 
 const createRegSchema = z.object({
   productId: z.string().uuid(),
@@ -64,8 +65,13 @@ export async function GET() {
     .orderBy(desc(legalProductRegistrations.createdAt))
     .limit(100);
 
+  const fileMap = await getFilesByEntityIds("LEGAL_REG", rows.map((r) => r.id));
   return NextResponse.json({
-    items: rows.map((r) => ({ ...r, status: computeExpiryStatus(r.expiryDate) })),
+    items: rows.map((r) => ({
+      ...r,
+      status: computeExpiryStatus(r.expiryDate),
+      files: fileMap.get(r.id) ?? [],
+    })),
   });
 }
 

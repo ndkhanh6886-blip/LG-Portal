@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { Download, Lock, Plus, RefreshCw, CheckCircle2, AlertTriangle } from "lucide-react";
+import { Download, Lock, Plus, RefreshCw, CheckCircle2, AlertTriangle, Trash2 } from "lucide-react";
 
 interface ProductRow {
   id: string;
@@ -113,6 +113,8 @@ export function WarehouseModule() {
   const [receipts, setReceipts] = useState<ReceiptRow[]>([]);
   const [slips, setSlips] = useState<SlipRow[]>([]);
   const [deptBalances, setDeptBalances] = useState<DeptBalRow[]>([]);
+  const [openPos, setOpenPos] = useState<Array<{ id: string; code: string; supplierName: string }>>([]);
+  const [openSos, setOpenSos] = useState<Array<{ id: string; code: string; partnerName: string }>>([]);
 
   const [searchInput, setSearchInput] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
@@ -126,20 +128,22 @@ export function WarehouseModule() {
   const [newPrice, setNewPrice] = useState("0");
   const [newReqLot, setNewReqLot] = useState(false);
 
-  // Quick-create PN form
+  // Multi-line PN form
   const [pnType, setPnType] = useState("PO_NVL_OEM");
   const [pnLocId, setPnLocId] = useState("");
-  const [pnProdId, setPnProdId] = useState("");
-  const [pnLot, setPnLot] = useState("");
-  const [pnQty, setPnQty] = useState("10");
+  const [pnPoId, setPnPoId] = useState("");
+  const [pnLines, setPnLines] = useState<
+    Array<{ productId: string; lotCode: string; expiryDate: string; quantity: string }>
+  >([{ productId: "", lotCode: "", expiryDate: "", quantity: "10" }]);
 
-  // Quick-create PG form
+  // Multi-line PG form
   const [pgType, setPgType] = useState("PR_DEPT_ISSUE");
   const [pgLocId, setPgLocId] = useState("");
   const [pgDeptId, setPgDeptId] = useState("");
-  const [pgProdId, setPgProdId] = useState("");
-  const [pgLot, setPgLot] = useState("");
-  const [pgQty, setPgQty] = useState("5");
+  const [pgSoId, setPgSoId] = useState("");
+  const [pgLines, setPgLines] = useState<Array<{ productId: string; lotCode: string; quantity: string }>>([
+    { productId: "", lotCode: "", quantity: "5" },
+  ]);
 
   // Debounce search 300ms
   useEffect(() => {
@@ -167,32 +171,43 @@ export function WarehouseModule() {
     try {
       const qParam = encodeURIComponent(debouncedSearch);
       const locParam = encodeURIComponent(locationFilter);
-      const [pRes, sRes, rRes, gRes, dRes] = await Promise.all([
+      const [pRes, sRes, rRes, gRes, dRes, poRes, soRes] = await Promise.all([
         fetch(`/api/catalog/products?q=${qParam}&pageSize=50`),
         fetch(`/api/warehouse/stock?q=${qParam}&locationId=${locParam}&pageSize=50`),
         fetch(`/api/warehouse/receipts?pageSize=25`),
         fetch(`/api/warehouse/slips?pageSize=25`),
         fetch(`/api/warehouse/dept-materials`),
+        fetch(`/api/procurement/orders?pageSize=30`),
+        fetch(`/api/sales/orders?pageSize=30`),
       ]);
       if (!pRes.ok || !sRes.ok) {
         setError("Không thể tải dữ liệu kho từ máy chủ. Vui lòng kiểm tra phiên đăng nhập.");
         return;
       }
-      const [pData, sData, rData, gData, dData] = await Promise.all([
+      const [pData, sData, rData, gData, dData, poData, soData] = await Promise.all([
         pRes.json(),
         sRes.json(),
         rRes.json(),
         gRes.json(),
         dRes.json(),
+        poRes.ok ? poRes.json() : { items: [] },
+        soRes.ok ? soRes.json() : { items: [] },
       ]);
       setProducts(pData.items ?? []);
       setStock(sData.items ?? []);
       setReceipts(rData.items ?? []);
       setSlips(gData.items ?? []);
       setDeptBalances(dData.items ?? []);
+      setOpenPos(poData.items ?? []);
+      setOpenSos(soData.items ?? []);
       if (pData.items?.[0]) {
-        setPnProdId((prev) => prev || pData.items[0].id);
-        setPgProdId((prev) => prev || pData.items[0].id);
+        const firstPid = pData.items[0].id as string;
+        setPnLines((prev) =>
+          prev.map((l, idx) => (idx === 0 && !l.productId ? { ...l, productId: firstPid } : l))
+        );
+        setPgLines((prev) =>
+          prev.map((l, idx) => (idx === 0 && !l.productId ? { ...l, productId: firstPid } : l))
+        );
       }
     } catch {
       setError("Mất kết nối máy chủ khi tải dữ liệu Kho & Danh mục.");
@@ -254,14 +269,27 @@ export function WarehouseModule() {
       const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Ho_Chi_Minh" }).format(
         new Date()
       );
+      const validItems = pnLines
+        .filter((l) => l.productId && Number(l.quantity) > 0)
+        .map((l) => ({
+          productId: l.productId,
+          lotCode: l.lotCode || null,
+          expiryDate: l.expiryDate || null,
+          quantity: Number(l.quantity),
+        }));
+      if (validItems.length === 0) {
+        setError("Cần ít nhất 1 dòng hàng hợp lệ để lập phiếu nhập.");
+        return;
+      }
       const res = await fetch("/api/warehouse/receipts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           receiptType: pnType,
           locationId: pnLocId,
+          purchaseOrderId: pnType === "PO_NVL_OEM" ? pnPoId || null : null,
           receiptDate: today,
-          items: [{ productId: pnProdId, lotCode: pnLot || null, quantity: Number(pnQty) }],
+          items: validItems,
         }),
       });
       const data = (await res.json().catch(() => ({}))) as { error?: string; item?: { code: string } };
@@ -269,8 +297,10 @@ export function WarehouseModule() {
         setError(data.error ?? `Lỗi lập phiếu nhập (HTTP ${res.status}).`);
         return;
       }
-      setNotice(`Đã lập phiếu nhập ${data.item?.code} (Chờ Kho xác nhận để cộng tồn).`);
-      setPnLot("");
+      setNotice(
+        `Đã lập phiếu nhập ${data.item?.code} (${validItems.length} dòng hàng — Chờ Kho xác nhận để cộng tồn).`
+      );
+      setPnLines([{ productId: products[0]?.id ?? "", lotCode: "", expiryDate: "", quantity: "10" }]);
       await loadData();
     } catch {
       setError("Lỗi kết nối khi lập phiếu nhập.");
@@ -314,6 +344,17 @@ export function WarehouseModule() {
       const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Ho_Chi_Minh" }).format(
         new Date()
       );
+      const validItems = pgLines
+        .filter((l) => l.productId && Number(l.quantity) > 0)
+        .map((l) => ({
+          productId: l.productId,
+          lotCode: l.lotCode || null,
+          quantity: Number(l.quantity),
+        }));
+      if (validItems.length === 0) {
+        setError("Cần ít nhất 1 dòng hàng hợp lệ để xuất kho.");
+        return;
+      }
       const res = await fetch("/api/warehouse/slips", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -321,9 +362,10 @@ export function WarehouseModule() {
           slipType: pgType,
           locationId: pgLocId,
           targetDepartmentId: pgType === "PR_DEPT_ISSUE" ? pgDeptId : null,
+          salesOrderId: pgType === "SO_DELIVERY" ? pgSoId || null : null,
           deliveryDate: today,
           issueImmediately: true,
-          items: [{ productId: pgProdId, lotCode: pgLot || null, quantity: Number(pgQty) }],
+          items: validItems,
         }),
       });
       const data = (await res.json().catch(() => ({}))) as { error?: string; item?: { code: string } };
@@ -331,8 +373,10 @@ export function WarehouseModule() {
         setError(data.error ?? `Lỗi xuất kho (HTTP ${res.status}).`);
         return;
       }
-      setNotice(`Đã phát hành phiếu xuất ${data.item?.code} (tự động khóa chỉnh sửa với Kho).`);
-      setPgLot("");
+      setNotice(
+        `Đã phát hành phiếu xuất ${data.item?.code} (${validItems.length} dòng hàng — tự động khóa chỉnh sửa với Kho).`
+      );
+      setPgLines([{ productId: products[0]?.id ?? "", lotCode: "", quantity: "5" }]);
       await loadData();
     } catch {
       setError("Lỗi kết nối khi xuất kho.");
@@ -622,61 +666,127 @@ export function WarehouseModule() {
           {/* Left: PN */}
           <div className="space-y-3 rounded-xl border border-[#dce3d5] bg-white p-4">
             <h3 className="text-sm font-bold text-[#3e5629]">Phiếu Nhập Kho (5 loại PN)</h3>
-            <form onSubmit={handleCreateReceipt} className="grid gap-2 sm:grid-cols-2">
-              <select
-                value={pnType}
-                onChange={(e) => setPnType(e.target.value)}
-                className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs"
-              >
-                {Object.entries(PN_TYPE_LABELS).map(([k, v]) => (
-                  <option key={k} value={k}>
-                    {v}
-                  </option>
+            <form onSubmit={handleCreateReceipt} className="space-y-2">
+              <div className="grid gap-2 sm:grid-cols-2">
+                <select
+                  value={pnType}
+                  onChange={(e) => setPnType(e.target.value)}
+                  className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs"
+                >
+                  {Object.entries(PN_TYPE_LABELS).map(([k, v]) => (
+                    <option key={k} value={k}>
+                      {v}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={pnLocId}
+                  onChange={(e) => setPnLocId(e.target.value)}
+                  className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs"
+                >
+                  {locations.map((l) => (
+                    <option key={l.id} value={l.id}>
+                      {l.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {pnType === "PO_NVL_OEM" && (
+                <select
+                  value={pnPoId}
+                  onChange={(e) => setPnPoId(e.target.value)}
+                  className="w-full rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs"
+                >
+                  <option value="">-- Liên kết Đơn mua hàng PO (tùy chọn) --</option>
+                  {openPos.map((po) => (
+                    <option key={po.id} value={po.id}>
+                      {po.code} — {po.supplierName}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <div className="space-y-1.5">
+                {pnLines.map((line, idx) => (
+                  <div key={idx} className="grid gap-1.5 sm:grid-cols-12">
+                    <select
+                      value={line.productId}
+                      onChange={(e) =>
+                        setPnLines((prev) =>
+                          prev.map((x, i) => (i === idx ? { ...x, productId: e.target.value } : x))
+                        )
+                      }
+                      className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs sm:col-span-5"
+                    >
+                      {products.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.sku} — {p.name}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      value={line.lotCode}
+                      onChange={(e) =>
+                        setPnLines((prev) =>
+                          prev.map((x, i) => (i === idx ? { ...x, lotCode: e.target.value } : x))
+                        )
+                      }
+                      placeholder="Số Lot"
+                      className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs uppercase sm:col-span-2"
+                    />
+                    <input
+                      type="date"
+                      value={line.expiryDate}
+                      onChange={(e) =>
+                        setPnLines((prev) =>
+                          prev.map((x, i) => (i === idx ? { ...x, expiryDate: e.target.value } : x))
+                        )
+                      }
+                      title="Hạn dùng (Expiry)"
+                      className="rounded-md border border-[#dce3d5] px-1.5 py-1.5 text-[11px] sm:col-span-2"
+                    />
+                    <input
+                      type="number"
+                      min="1"
+                      step="any"
+                      value={line.quantity}
+                      onChange={(e) =>
+                        setPnLines((prev) =>
+                          prev.map((x, i) => (i === idx ? { ...x, quantity: e.target.value } : x))
+                        )
+                      }
+                      placeholder="SL"
+                      className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs sm:col-span-2"
+                    />
+                    <button
+                      type="button"
+                      disabled={pnLines.length <= 1}
+                      onClick={() => setPnLines((prev) => prev.filter((_, i) => i !== idx))}
+                      className="inline-flex items-center justify-center rounded-md border border-[#dce3d5] text-[#526071] hover:bg-red-50 hover:text-red-700 disabled:opacity-30"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 ))}
-              </select>
-              <select
-                value={pnLocId}
-                onChange={(e) => setPnLocId(e.target.value)}
-                className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs"
-              >
-                {locations.map((l) => (
-                  <option key={l.id} value={l.id}>
-                    {l.name}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={pnProdId}
-                onChange={(e) => setPnProdId(e.target.value)}
-                className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs sm:col-span-2"
-              >
-                {products.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.sku} — {p.name}
-                  </option>
-                ))}
-              </select>
-              <input
-                value={pnLot}
-                onChange={(e) => setPnLot(e.target.value)}
-                placeholder="Số Lot (nếu có)"
-                className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs uppercase"
-              />
-              <div className="flex gap-2">
-                <input
-                  type="number"
-                  min="1"
-                  step="any"
-                  value={pnQty}
-                  onChange={(e) => setPnQty(e.target.value)}
-                  className="w-24 rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs"
-                />
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPnLines((prev) => [
+                      ...prev,
+                      { productId: products[0]?.id ?? "", lotCode: "", expiryDate: "", quantity: "1" },
+                    ])
+                  }
+                  className="inline-flex items-center gap-1 rounded-md border border-[#3e5629] px-2 py-1 text-[11px] font-semibold text-[#3e5629] hover:bg-[#f4f7f1]"
+                >
+                  <Plus className="h-3 w-3" /> Thêm dòng
+                </button>
                 <button
                   type="submit"
-                  disabled={submitting || !pnProdId}
-                  className="flex-1 rounded-md bg-[#3e5629] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#2f431f] disabled:opacity-50"
+                  disabled={submitting}
+                  className="rounded-md bg-[#3e5629] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#2f431f] disabled:opacity-50"
                 >
-                  Lập PN
+                  Lập PN ({pnLines.length} dòng)
                 </button>
               </div>
             </form>
@@ -719,31 +829,33 @@ export function WarehouseModule() {
             <h3 className="text-sm font-bold text-[#3e5629]">
               Phiếu Xuất Kho (PG — Kho khóa sửa sau phát hành)
             </h3>
-            <form onSubmit={handleCreateSlip} className="grid gap-2 sm:grid-cols-2">
-              <select
-                value={pgType}
-                onChange={(e) => setPgType(e.target.value)}
-                className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs"
-              >
-                <option value="PR_DEPT_ISSUE">Xuất NVL cho Bộ phận (PR)</option>
-                <option value="SO_DELIVERY">Xuất giao hàng (SO / PGH)</option>
-              </select>
-              <select
-                value={pgLocId}
-                onChange={(e) => setPgLocId(e.target.value)}
-                className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs"
-              >
-                {locations.map((l) => (
-                  <option key={l.id} value={l.id}>
-                    {l.name}
-                  </option>
-                ))}
-              </select>
+            <form onSubmit={handleCreateSlip} className="space-y-2">
+              <div className="grid gap-2 sm:grid-cols-2">
+                <select
+                  value={pgType}
+                  onChange={(e) => setPgType(e.target.value)}
+                  className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs"
+                >
+                  <option value="PR_DEPT_ISSUE">Xuất NVL cho Bộ phận (PR)</option>
+                  <option value="SO_DELIVERY">Xuất giao hàng (SO / PGH)</option>
+                </select>
+                <select
+                  value={pgLocId}
+                  onChange={(e) => setPgLocId(e.target.value)}
+                  className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs"
+                >
+                  {locations.map((l) => (
+                    <option key={l.id} value={l.id}>
+                      {l.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
               {pgType === "PR_DEPT_ISSUE" && (
                 <select
                   value={pgDeptId}
                   onChange={(e) => setPgDeptId(e.target.value)}
-                  className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs sm:col-span-2"
+                  className="w-full rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs"
                 >
                   {departments
                     .filter((d) => ["ASSEMBLY", "RD", "QC"].includes(d.code))
@@ -754,38 +866,91 @@ export function WarehouseModule() {
                     ))}
                 </select>
               )}
-              <select
-                value={pgProdId}
-                onChange={(e) => setPgProdId(e.target.value)}
-                className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs sm:col-span-2"
-              >
-                {products.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.sku} — {p.name}
-                  </option>
+              {pgType === "SO_DELIVERY" && (
+                <select
+                  value={pgSoId}
+                  onChange={(e) => setPgSoId(e.target.value)}
+                  className="w-full rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs"
+                >
+                  <option value="">-- Liên kết Đơn hàng SO (tùy chọn) --</option>
+                  {openSos.map((so) => (
+                    <option key={so.id} value={so.id}>
+                      {so.code} — {so.partnerName}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <div className="space-y-1.5">
+                {pgLines.map((line, idx) => (
+                  <div key={idx} className="grid gap-1.5 sm:grid-cols-12">
+                    <select
+                      value={line.productId}
+                      onChange={(e) =>
+                        setPgLines((prev) =>
+                          prev.map((x, i) => (i === idx ? { ...x, productId: e.target.value } : x))
+                        )
+                      }
+                      className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs sm:col-span-6"
+                    >
+                      {products.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.sku} — {p.name}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      value={line.lotCode}
+                      onChange={(e) =>
+                        setPgLines((prev) =>
+                          prev.map((x, i) => (i === idx ? { ...x, lotCode: e.target.value } : x))
+                        )
+                      }
+                      placeholder="Số Lot xuất"
+                      className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs uppercase sm:col-span-3"
+                    />
+                    <input
+                      type="number"
+                      min="1"
+                      step="any"
+                      value={line.quantity}
+                      onChange={(e) =>
+                        setPgLines((prev) =>
+                          prev.map((x, i) => (i === idx ? { ...x, quantity: e.target.value } : x))
+                        )
+                      }
+                      placeholder="SL"
+                      className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs sm:col-span-2"
+                    />
+                    <button
+                      type="button"
+                      disabled={pgLines.length <= 1}
+                      onClick={() => setPgLines((prev) => prev.filter((_, i) => i !== idx))}
+                      className="inline-flex items-center justify-center rounded-md border border-[#dce3d5] text-[#526071] hover:bg-red-50 hover:text-red-700 disabled:opacity-30"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 ))}
-              </select>
-              <input
-                value={pgLot}
-                onChange={(e) => setPgLot(e.target.value)}
-                placeholder="Số Lot xuất"
-                className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs uppercase"
-              />
-              <div className="flex gap-2">
-                <input
-                  type="number"
-                  min="1"
-                  step="any"
-                  value={pgQty}
-                  onChange={(e) => setPgQty(e.target.value)}
-                  className="w-24 rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs"
-                />
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPgLines((prev) => [
+                      ...prev,
+                      { productId: products[0]?.id ?? "", lotCode: "", quantity: "1" },
+                    ])
+                  }
+                  className="inline-flex items-center gap-1 rounded-md border border-[#3e5629] px-2 py-1 text-[11px] font-semibold text-[#3e5629] hover:bg-[#f4f7f1]"
+                >
+                  <Plus className="h-3 w-3" /> Thêm dòng
+                </button>
                 <button
                   type="submit"
-                  disabled={submitting || !pgProdId}
-                  className="flex-1 rounded-md bg-[#3e5629] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#2f431f] disabled:opacity-50"
+                  disabled={submitting}
+                  className="rounded-md bg-[#3e5629] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#2f431f] disabled:opacity-50"
                 >
-                  Xuất PG
+                  Xuất PG ({pgLines.length} dòng)
                 </button>
               </div>
             </form>

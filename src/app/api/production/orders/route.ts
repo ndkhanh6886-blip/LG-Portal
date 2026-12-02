@@ -1,11 +1,19 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { locations, productionOrders, products } from "@/db/schema";
+import {
+  fileAttachments,
+  locations,
+  productionOrders,
+  productionOrderStageLogs,
+  products,
+} from "@/db/schema";
 import { requireAuth } from "@/lib/auth/rbac";
 import { nextDocumentCode } from "@/lib/sequence";
 import { writeAuditLog } from "@/lib/audit";
+
+const DHR_STAGES = ["MECHANICAL", "ELECTRICAL", "ASSEMBLED", "IN_QC"] as const;
 
 const createLsxSchema = z.object({
   productId: z.string().uuid(),
@@ -15,6 +23,64 @@ const createLsxSchema = z.object({
   dueDate: z.string().optional().nullable(),
   notes: z.string().optional().nullable(),
 });
+
+async function ensureDhrStages(
+  lsxRows: Array<{ id: string; stageStatus: string; createdAt: Date }>
+) {
+  if (lsxRows.length === 0) return [];
+  const ids = lsxRows.map((l) => l.id);
+  let logs = await db
+    .select()
+    .from(productionOrderStageLogs)
+    .where(inArray(productionOrderStageLogs.productionOrderId, ids));
+
+  const haveByLsx = new Map<string, Set<string>>();
+  for (const log of logs) {
+    if (!haveByLsx.has(log.productionOrderId)) haveByLsx.set(log.productionOrderId, new Set());
+    haveByLsx.get(log.productionOrderId)!.add(log.stageCode);
+  }
+
+  const stageRank: Record<string, number> = {
+    DRAFT: 0,
+    APPROVED: 0,
+    MECHANICAL: 1,
+    ELECTRICAL: 2,
+    ASSEMBLED: 3,
+    IN_QC: 4,
+    PARTIAL_STOCKED: 4,
+    COMPLETED: 4,
+  };
+
+  let inserted = false;
+  for (const lsx of lsxRows) {
+    const have = haveByLsx.get(lsx.id) ?? new Set<string>();
+    const rank = stageRank[lsx.stageStatus] ?? 0;
+    const toAdd = [];
+    for (let i = 0; i < DHR_STAGES.length; i++) {
+      const code = DHR_STAGES[i]!;
+      if (!have.has(code)) {
+        toAdd.push({
+          productionOrderId: lsx.id,
+          stageCode: code,
+          status: i + 1 <= rank ? "DONE" : "PENDING",
+          completedAt: i + 1 <= rank ? lsx.createdAt : null,
+        });
+      }
+    }
+    if (toAdd.length > 0) {
+      await db.insert(productionOrderStageLogs).values(toAdd).onConflictDoNothing();
+      inserted = true;
+    }
+  }
+
+  if (inserted) {
+    logs = await db
+      .select()
+      .from(productionOrderStageLogs)
+      .where(inArray(productionOrderStageLogs.productionOrderId, ids));
+  }
+  return logs;
+}
 
 export async function GET(req: NextRequest) {
   const auth = await requireAuth("assembly.lsx.read");
@@ -31,7 +97,7 @@ export async function GET(req: NextRequest) {
     .from(productionOrders)
     .where(whereClause);
 
-  const items = await db
+  const rows = await db
     .select({
       id: productionOrders.id,
       code: productionOrders.code,
@@ -47,6 +113,8 @@ export async function GET(req: NextRequest) {
       autoLotCode: productionOrders.autoLotCode,
       dueDate: productionOrders.dueDate,
       stageStatus: productionOrders.stageStatus,
+      serialNumbers: productionOrders.serialNumbers,
+      rejectionReason: productionOrders.rejectionReason,
       approvedAt: productionOrders.approvedAt,
       notes: productionOrders.notes,
       version: productionOrders.version,
@@ -60,8 +128,55 @@ export async function GET(req: NextRequest) {
     .limit(pageSize)
     .offset((page - 1) * pageSize);
 
+  const stageLogs = await ensureDhrStages(rows);
+  const stageIds = stageLogs.map((s) => s.id);
+  const files =
+    stageIds.length > 0
+      ? await db
+          .select({
+            id: fileAttachments.id,
+            entityId: fileAttachments.entityId,
+            originalName: fileAttachments.originalName,
+            sizeBytes: fileAttachments.sizeBytes,
+          })
+          .from(fileAttachments)
+          .where(
+            and(
+              eq(fileAttachments.entityType, "LSX_STAGE"),
+              inArray(fileAttachments.entityId, stageIds)
+            )
+          )
+      : [];
+
+  const filesByStage = new Map<string, typeof files>();
+  for (const f of files) {
+    const arr = filesByStage.get(f.entityId) ?? [];
+    arr.push(f);
+    filesByStage.set(f.entityId, arr);
+  }
+
+  const stageOrder: Record<string, number> = {
+    MECHANICAL: 1,
+    ELECTRICAL: 2,
+    ASSEMBLED: 3,
+    IN_QC: 4,
+  };
+
+  const logsByLsx = new Map<string, Array<(typeof stageLogs)[number] & { files: typeof files }>>();
+  for (const s of stageLogs) {
+    const arr = logsByLsx.get(s.productionOrderId) ?? [];
+    arr.push({ ...s, files: filesByStage.get(s.id) ?? [] });
+    logsByLsx.set(s.productionOrderId, arr);
+  }
+  for (const arr of logsByLsx.values()) {
+    arr.sort((a, b) => (stageOrder[a.stageCode] ?? 9) - (stageOrder[b.stageCode] ?? 9));
+  }
+
   return NextResponse.json({
-    items,
+    items: rows.map((r) => ({
+      ...r,
+      stageLogs: logsByLsx.get(r.id) ?? [],
+    })),
     pagination: {
       page,
       pageSize,
@@ -115,7 +230,6 @@ export async function POST(req: NextRequest) {
 
   const created = await db.transaction(async (tx) => {
     const code = await nextDocumentCode(tx, "LSX");
-    // System automatically generates unique Lot code for every Production Order
     const autoLotCode = await nextDocumentCode(tx, "LOT");
 
     const [lsx] = await tx
@@ -136,6 +250,14 @@ export async function POST(req: NextRequest) {
       .returning();
 
     if (!lsx) throw new Error("Failed to create LSX");
+
+    await tx.insert(productionOrderStageLogs).values(
+      DHR_STAGES.map((stageCode) => ({
+        productionOrderId: lsx.id,
+        stageCode,
+        status: "PENDING",
+      }))
+    );
 
     await writeAuditLog(tx, {
       actorId: auth.user.id,

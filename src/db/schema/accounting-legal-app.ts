@@ -265,6 +265,9 @@ export const appFeasibilityReviews = pgTable("app_feasibility_reviews", {
   recommendation: varchar("recommendation", { length: 24 }).notNull(),
   technicalNotes: text("technical_notes"),
   clinicalLabNotes: text("clinical_lab_notes"),
+  marketDemand: text("market_demand"),
+  competitorAnalysis: text("competitor_analysis"),
+  targetPriceVnd: numeric("target_price_vnd", { precision: 18, scale: 2 }),
   reviewedBy: uuid("reviewed_by")
     .notNull()
     .references(() => users.id, { onDelete: "restrict" }),

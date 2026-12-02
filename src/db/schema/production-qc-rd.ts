@@ -38,6 +38,8 @@ export const productionOrders = pgTable(
     dueDate: date("due_date"),
     /** DRAFT | APPROVED | MECHANICAL | ELECTRICAL | ASSEMBLED | IN_QC | PARTIAL_STOCKED | COMPLETED | CANCELED */
     stageStatus: varchar("stage_status", { length: 24 }).notNull().default("DRAFT"),
+    serialNumbers: jsonb("serial_numbers").$type<string[]>().notNull().default([]),
+    rejectionReason: text("rejection_reason"),
     approvedBy: uuid("approved_by").references(() => users.id, { onDelete: "restrict" }),
     approvedAt: timestamp("approved_at", { withTimezone: true }),
     notes: text("notes"),
@@ -54,6 +56,34 @@ export const productionOrders = pgTable(
     uniqueIndex("production_orders_lot_uq").on(sql`UPPER(TRIM(${t.autoLotCode}))`),
     check("prod_order_planned_pos_chk", sql`${t.plannedQty} > 0`),
     check("prod_order_stocked_non_neg_chk", sql`${t.stockedQty} >= 0`),
+  ]
+);
+
+/**
+ * ISO 13485 Device History Record (DHR) — per-stage assembly log, component lot traceability,
+ * technician sign-off, and rework history for each Production Order (LSX).
+ */
+export const productionOrderStageLogs = pgTable(
+  "production_order_stage_logs",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    productionOrderId: uuid("production_order_id")
+      .notNull()
+      .references(() => productionOrders.id, { onDelete: "cascade" }),
+    /** MECHANICAL | ELECTRICAL | ASSEMBLED | IN_QC */
+    stageCode: varchar("stage_code", { length: 24 }).notNull(),
+    /** PENDING | DONE | REWORK */
+    status: varchar("status", { length: 24 }).notNull().default("PENDING"),
+    technicianName: varchar("technician_name", { length: 160 }),
+    componentLotTrace: text("component_lot_trace"),
+    checklistNotes: text("checklist_notes"),
+    reworkReason: text("rework_reason"),
+    completedBy: uuid("completed_by").references(() => users.id, { onDelete: "restrict" }),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex("prod_order_stage_log_uq").on(t.productionOrderId, t.stageCode),
+    index("prod_order_stage_log_lsx_idx").on(t.productionOrderId),
   ]
 );
 

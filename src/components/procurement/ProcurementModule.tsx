@@ -1,7 +1,17 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { Copy, Download, Plus, RefreshCw, CheckCircle2, AlertTriangle } from "lucide-react";
+import {
+  Copy,
+  Download,
+  Plus,
+  RefreshCw,
+  CheckCircle2,
+  AlertTriangle,
+  Trash2,
+  ArrowRight,
+  XCircle,
+} from "lucide-react";
 
 interface PartnerRow {
   id: string;
@@ -20,6 +30,16 @@ interface ProductRow {
   id: string;
   sku: string;
   name: string;
+  defaultPrice?: string;
+}
+
+interface PrLineItem {
+  id: string;
+  productId: string;
+  sku: string;
+  productName: string;
+  requestedQty: string;
+  orderedQty: string;
 }
 
 interface PrRow {
@@ -27,9 +47,12 @@ interface PrRow {
   code: string;
   departmentName: string;
   purpose: string;
+  projectRef: string | null;
+  dueDate: string | null;
   status: string;
+  notes: string | null;
   version: number;
-  items: Array<{ sku: string; productName: string; requestedQty: string }>;
+  items: PrLineItem[];
 }
 
 interface PoRow {
@@ -41,7 +64,19 @@ interface PoRow {
   status: string;
   grandTotal: string;
   version: number;
-  items: Array<{ sku: string; productName: string; quantity: string }>;
+  items: Array<{ sku: string; productName: string; quantity: string; unitPrice?: string }>;
+}
+
+interface DraftPrLine {
+  productId: string;
+  requestedQty: string;
+}
+
+interface DraftPoLine {
+  productId: string;
+  purchaseRequestItemId?: string;
+  quantity: string;
+  unitPrice: string;
 }
 
 type ProcTab = "pr" | "po" | "suppliers";
@@ -62,16 +97,21 @@ export function ProcurementModule() {
   const [supCode, setSupCode] = useState("");
   const [supName, setSupName] = useState("");
 
+  // Multi-line PR state
   const [prDeptId, setPrDeptId] = useState("");
   const [prPurpose, setPrPurpose] = useState("PRODUCTION");
-  const [prProdId, setPrProdId] = useState("");
-  const [prQty, setPrQty] = useState("10");
+  const [prProjectRef, setPrProjectRef] = useState("");
+  const [prDueDate, setPrDueDate] = useState("");
+  const [prLines, setPrLines] = useState<DraftPrLine[]>([{ productId: "", requestedQty: "10" }]);
 
+  // Multi-line PO state
   const [poSupId, setPoSupId] = useState("");
   const [poPurpose, setPoPurpose] = useState("PRODUCTION");
-  const [poProdId, setPoProdId] = useState("");
-  const [poQty, setPoQty] = useState("10");
-  const [poPrice, setPoPrice] = useState("0");
+  const [poExpectedDate, setPoExpectedDate] = useState("");
+  const [poFromPrCode, setPoFromPrCode] = useState<string | null>(null);
+  const [poLines, setPoLines] = useState<DraftPoLine[]>([
+    { productId: "", quantity: "10", unitPrice: "0" },
+  ]);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -91,16 +131,22 @@ export function ProcurementModule() {
         prRes.json(),
         poRes.json(),
       ]);
+      const prodItems: ProductRow[] = pData.items ?? [];
       setSuppliers(sData.items ?? []);
       setDepartments(lData.departments ?? []);
-      setProducts(pData.items ?? []);
+      setProducts(prodItems);
       setPrs(prData.items ?? []);
       setPos(poData.items ?? []);
       if (sData.items?.[0]) setPoSupId((prev) => prev || sData.items[0].id);
       if (lData.departments?.[0]) setPrDeptId((prev) => prev || lData.departments[0].id);
-      if (pData.items?.[0]) {
-        setPrProdId((prev) => prev || pData.items[0].id);
-        setPoProdId((prev) => prev || pData.items[0].id);
+      if (prodItems[0]) {
+        const firstPid = prodItems[0].id;
+        setPrLines((prev) =>
+          prev.map((l, idx) => (idx === 0 && !l.productId ? { ...l, productId: firstPid } : l))
+        );
+        setPoLines((prev) =>
+          prev.map((l, idx) => (idx === 0 && !l.productId ? { ...l, productId: firstPid } : l))
+        );
       }
     } catch {
       setError("Không thể tải dữ liệu Cung ứng.");
@@ -137,6 +183,11 @@ export function ProcurementModule() {
       setSubmitting(false);
     }
   }
+
+  const poSubtotal = poLines.reduce(
+    (sum, l) => sum + (Number(l.quantity) || 0) * (Number(l.unitPrice) || 0),
+    0
+  );
 
   return (
     <div className="space-y-4">
@@ -199,41 +250,123 @@ export function ProcurementModule() {
       {subTab === "pr" && (
         <div className="space-y-3">
           <form
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault();
-              void apiAction(
+              const validItems = prLines
+                .filter((l) => l.productId && Number(l.requestedQty) > 0)
+                .map((l) => ({ productId: l.productId, requestedQty: Number(l.requestedQty) }));
+              if (validItems.length === 0) {
+                setError("Cần ít nhất 1 dòng vật tư hợp lệ.");
+                return;
+              }
+              await apiAction(
                 "/api/procurement/requests",
                 "POST",
                 {
                   departmentId: prDeptId,
                   purpose: prPurpose,
-                  items: [{ productId: prProdId, requestedQty: Number(prQty) }],
+                  projectRef: prProjectRef || null,
+                  dueDate: prDueDate || null,
+                  items: validItems,
                 },
-                "Đã gửi Phiếu đề xuất (PR) chờ Quản lý duyệt."
+                `Đã gửi Phiếu đề xuất (PR — ${validItems.length} dòng vật tư) chờ Quản lý duyệt.`
               );
+              setPrProjectRef("");
+              setPrDueDate("");
+              if (products[0]) setPrLines([{ productId: products[0].id, requestedQty: "10" }]);
             }}
-            className="grid gap-2 rounded-xl border border-[#dce3d5] bg-white p-3.5 md:grid-cols-6"
+            className="space-y-2.5 rounded-xl border border-[#dce3d5] bg-white p-3.5"
           >
-            <select value={prDeptId} onChange={(e) => setPrDeptId(e.target.value)} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs">
-              {departments.map((d) => (
-                <option key={d.id} value={d.id}>{d.name}</option>
+            <div className="grid gap-2 md:grid-cols-4">
+              <select value={prDeptId} onChange={(e) => setPrDeptId(e.target.value)} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs">
+                {departments.map((d) => (
+                  <option key={d.id} value={d.id}>{d.name}</option>
+                ))}
+              </select>
+              <select value={prPurpose} onChange={(e) => setPrPurpose(e.target.value)} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs">
+                <option value="PRODUCTION">Mục đích: Sản xuất</option>
+                <option value="RD">Mục đích: Nghiên cứu (R&amp;D)</option>
+                <option value="QC">Mục đích: QC</option>
+                <option value="SALES_OEM">Mục đích: Bán hàng OEM</option>
+              </select>
+              <input
+                value={prProjectRef}
+                onChange={(e) => setPrProjectRef(e.target.value)}
+                placeholder="Tham chiếu LSX / Đề tài R&D / SO..."
+                className="rounded-md border border-[#dce3d5] px-2.5 py-1.5 text-xs"
+              />
+              <input
+                type="date"
+                value={prDueDate}
+                onChange={(e) => setPrDueDate(e.target.value)}
+                title="Ngày cần hàng"
+                className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              {prLines.map((line, idx) => (
+                <div key={idx} className="grid gap-2 md:grid-cols-12">
+                  <select
+                    value={line.productId}
+                    onChange={(e) =>
+                      setPrLines((prev) =>
+                        prev.map((x, i) => (i === idx ? { ...x, productId: e.target.value } : x))
+                      )
+                    }
+                    className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs md:col-span-8"
+                  >
+                    {products.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.sku} — {p.name}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="number"
+                    min="1"
+                    value={line.requestedQty}
+                    onChange={(e) =>
+                      setPrLines((prev) =>
+                        prev.map((x, i) => (i === idx ? { ...x, requestedQty: e.target.value } : x))
+                      )
+                    }
+                    placeholder="Số lượng"
+                    className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs md:col-span-3"
+                  />
+                  <button
+                    type="button"
+                    disabled={prLines.length <= 1}
+                    onClick={() => setPrLines((prev) => prev.filter((_, i) => i !== idx))}
+                    className="inline-flex items-center justify-center rounded-md border border-[#dce3d5] text-[#526071] hover:bg-red-50 hover:text-red-700 disabled:opacity-30"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               ))}
-            </select>
-            <select value={prPurpose} onChange={(e) => setPrPurpose(e.target.value)} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs">
-              <option value="PRODUCTION">Mục đích: Sản xuất</option>
-              <option value="RD">Mục đích: Nghiên cứu (R&amp;D)</option>
-              <option value="QC">Mục đích: QC</option>
-              <option value="SALES_OEM">Mục đích: Bán hàng OEM</option>
-            </select>
-            <select value={prProdId} onChange={(e) => setPrProdId(e.target.value)} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs md:col-span-2">
-              {products.map((p) => (
-                <option key={p.id} value={p.id}>{p.sku} — {p.name}</option>
-              ))}
-            </select>
-            <input type="number" min="1" value={prQty} onChange={(e) => setPrQty(e.target.value)} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs" />
-            <button type="submit" disabled={submitting || !prProdId} className="inline-flex items-center justify-center gap-1 rounded-md bg-[#3e5629] px-3 py-1.5 text-xs font-semibold text-white">
-              <Plus className="h-3.5 w-3.5" /> Lập PR
-            </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() =>
+                  setPrLines((prev) => [
+                    ...prev,
+                    { productId: products[0]?.id ?? "", requestedQty: "1" },
+                  ])
+                }
+                className="inline-flex items-center gap-1 rounded-md border border-[#3e5629] px-2.5 py-1 text-xs font-semibold text-[#3e5629] hover:bg-[#f4f7f1]"
+              >
+                <Plus className="h-3.5 w-3.5" /> Thêm dòng vật tư
+              </button>
+              <button
+                type="submit"
+                disabled={submitting}
+                className="inline-flex items-center gap-1 rounded-md bg-[#3e5629] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#2f431f]"
+              >
+                <Plus className="h-3.5 w-3.5" /> Gửi Phiếu đề xuất (PR)
+              </button>
+            </div>
           </form>
 
           <div className="overflow-x-auto rounded-xl border border-[#dce3d5] bg-white">
@@ -241,9 +374,8 @@ export function ProcurementModule() {
               <thead className="border-b border-[#dce3d5] bg-[#f4f7f1] text-[#3e5629]">
                 <tr>
                   <th className="px-3 py-2">Mã PR</th>
-                  <th className="px-3 py-2">Phòng đề xuất</th>
-                  <th className="px-3 py-2">Mục đích</th>
-                  <th className="px-3 py-2">Hàng hóa</th>
+                  <th className="px-3 py-2">Phòng / Mục đích</th>
+                  <th className="px-3 py-2">Danh sách vật tư</th>
                   <th className="px-3 py-2">Trạng thái</th>
                   <th className="px-3 py-2 text-right">Thao tác</th>
                 </tr>
@@ -251,31 +383,108 @@ export function ProcurementModule() {
               <tbody className="divide-y divide-[#eef2ea]">
                 {prs.map((pr) => (
                   <tr key={pr.id}>
-                    <td className="px-3 py-2 font-mono font-semibold">{pr.code}</td>
-                    <td className="px-3 py-2">{pr.departmentName}</td>
-                    <td className="px-3 py-2">{pr.purpose}</td>
+                    <td className="px-3 py-2">
+                      <div className="font-mono font-semibold">{pr.code}</div>
+                      {pr.projectRef && (
+                        <div className="text-[10px] text-[#526071]">Ref: {pr.projectRef}</div>
+                      )}
+                    </td>
+                    <td className="px-3 py-2">
+                      <div>{pr.departmentName}</div>
+                      <div className="text-[10px] text-[#526071]">
+                        {pr.purpose}
+                        {pr.dueDate && ` • Cần: ${pr.dueDate}`}
+                      </div>
+                    </td>
                     <td className="px-3 py-2 text-[11px]">
                       {pr.items.map((i) => `${i.sku} × ${Number(i.requestedQty)}`).join(", ")}
                     </td>
-                    <td className="px-3 py-2 font-semibold text-[#3e5629]">{pr.status}</td>
-                    <td className="px-3 py-2 text-right">
-                      {pr.status === "SUBMITTED" && (
-                        <button
-                          type="button"
-                          disabled={submitting}
-                          onClick={() =>
-                            void apiAction(
-                              `/api/procurement/requests/${pr.id}`,
-                              "PATCH",
-                              { action: "approve", version: pr.version },
-                              `Quản lý đã duyệt ${pr.code}.`
-                            )
-                          }
-                          className="rounded bg-emerald-700 px-2.5 py-0.5 text-[11px] font-semibold text-white"
-                        >
-                          Quản lý duyệt
-                        </button>
+                    <td className="px-3 py-2">
+                      <span
+                        className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
+                          pr.status === "REJECTED"
+                            ? "bg-red-100 text-red-700"
+                            : pr.status === "APPROVED"
+                              ? "bg-emerald-100 text-emerald-800"
+                              : "bg-[#f4f7f1] text-[#3e5629]"
+                        }`}
+                      >
+                        {pr.status}
+                      </span>
+                      {pr.status === "REJECTED" && pr.notes && (
+                        <div className="mt-0.5 text-[10px] text-red-700">Lý do: {pr.notes}</div>
                       )}
+                    </td>
+                    <td className="px-3 py-2 text-right">
+                      <div className="inline-flex flex-wrap justify-end gap-1.5">
+                        {pr.status === "SUBMITTED" && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={submitting}
+                              onClick={() =>
+                                void apiAction(
+                                  `/api/procurement/requests/${pr.id}`,
+                                  "PATCH",
+                                  { action: "approve", version: pr.version },
+                                  `Quản lý đã duyệt ${pr.code}.`
+                                )
+                              }
+                              className="rounded bg-emerald-700 px-2.5 py-0.5 text-[11px] font-semibold text-white"
+                            >
+                              Quản lý duyệt
+                            </button>
+                            <button
+                              type="button"
+                              disabled={submitting}
+                              onClick={() => {
+                                const reason = window.prompt(`Nhập lý do từ chối ${pr.code}:`);
+                                if (!reason || reason.trim().length < 2) return;
+                                void apiAction(
+                                  `/api/procurement/requests/${pr.id}`,
+                                  "PATCH",
+                                  { action: "reject", version: pr.version, reason: reason.trim() },
+                                  `Đã từ chối ${pr.code}.`
+                                );
+                              }}
+                              className="inline-flex items-center gap-0.5 rounded border border-red-300 px-2 py-0.5 text-[11px] font-semibold text-red-700 hover:bg-red-50"
+                            >
+                              <XCircle className="h-3 w-3" /> Từ chối
+                            </button>
+                          </>
+                        )}
+                        {pr.status === "APPROVED" && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPoPurpose(pr.purpose === "SALES_OEM" ? "OEM" : pr.purpose === "RD" ? "RD" : "PRODUCTION");
+                              setPoFromPrCode(pr.code);
+                              setPoLines(
+                                pr.items.map((item) => {
+                                  const prod = products.find((p) => p.id === item.productId);
+                                  const remaining = Math.max(
+                                    1,
+                                    Number(item.requestedQty) - Number(item.orderedQty || 0)
+                                  );
+                                  return {
+                                    productId: item.productId,
+                                    purchaseRequestItemId: item.id,
+                                    quantity: String(remaining),
+                                    unitPrice: prod?.defaultPrice ?? "0",
+                                  };
+                                })
+                              );
+                              setSubTab("po");
+                              setNotice(
+                                `Đã nạp ${pr.items.length} dòng vật tư từ ${pr.code} sang biểu mẫu lập PO.`
+                              );
+                            }}
+                            className="inline-flex items-center gap-1 rounded bg-[#3e5629] px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-[#2f431f]"
+                          >
+                            <ArrowRight className="h-3 w-3" /> Lập PO từ PR
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -288,43 +497,153 @@ export function ProcurementModule() {
       {subTab === "po" && (
         <div className="space-y-3">
           <form
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault();
-              void apiAction(
+              const validItems = poLines
+                .filter((l) => l.productId && Number(l.quantity) > 0)
+                .map((l) => ({
+                  productId: l.productId,
+                  purchaseRequestItemId: l.purchaseRequestItemId,
+                  quantity: Number(l.quantity),
+                  unitPrice: Number(l.unitPrice) || 0,
+                }));
+              if (validItems.length === 0) {
+                setError("Cần ít nhất 1 dòng hàng hợp lệ để lập PO.");
+                return;
+              }
+              await apiAction(
                 "/api/procurement/orders",
                 "POST",
                 {
                   mode: "create",
                   supplierId: poSupId,
                   purchasePurpose: poPurpose,
-                  items: [{ productId: poProdId, quantity: Number(poQty), unitPrice: Number(poPrice) }],
+                  expectedDeliveryDate: poExpectedDate || null,
+                  items: validItems,
                 },
-                "Đã lập đơn mua hàng PO mới."
+                `Đã lập đơn mua hàng PO mới (${validItems.length} dòng hàng).`
               );
+              setPoFromPrCode(null);
+              setPoExpectedDate("");
+              if (products[0]) {
+                setPoLines([{ productId: products[0].id, quantity: "10", unitPrice: "0" }]);
+              }
             }}
-            className="grid gap-2 rounded-xl border border-[#dce3d5] bg-white p-3.5 md:grid-cols-6"
+            className="space-y-2.5 rounded-xl border border-[#dce3d5] bg-white p-3.5"
           >
-            <select value={poSupId} onChange={(e) => setPoSupId(e.target.value)} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs">
-              <option value="">-- Chọn NCC --</option>
-              {suppliers.map((s) => (
-                <option key={s.id} value={s.id}>{s.code} — {s.name}</option>
+            {poFromPrCode && (
+              <div className="rounded-md bg-[#f4f7f1] px-2.5 py-1 text-[11px] font-semibold text-[#3e5629]">
+                Đang lập PO liên kết từ Phiếu đề xuất đã duyệt: {poFromPrCode}
+              </div>
+            )}
+            <div className="grid gap-2 md:grid-cols-3">
+              <select value={poSupId} onChange={(e) => setPoSupId(e.target.value)} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs">
+                <option value="">-- Chọn Nhà cung cấp --</option>
+                {suppliers.map((s) => (
+                  <option key={s.id} value={s.id}>{s.code} — {s.name}</option>
+                ))}
+              </select>
+              <select value={poPurpose} onChange={(e) => setPoPurpose(e.target.value)} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs">
+                <option value="PRODUCTION">Mua cho Sản xuất</option>
+                <option value="RD">Mua cho Nghiên cứu</option>
+                <option value="OEM">Mua OEM</option>
+              </select>
+              <input
+                type="date"
+                value={poExpectedDate}
+                onChange={(e) => setPoExpectedDate(e.target.value)}
+                title="Ngày giao hàng dự kiến"
+                className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              {poLines.map((line, idx) => (
+                <div key={idx} className="grid gap-2 md:grid-cols-12">
+                  <select
+                    value={line.productId}
+                    onChange={(e) => {
+                      const pid = e.target.value;
+                      const prod = products.find((p) => p.id === pid);
+                      setPoLines((prev) =>
+                        prev.map((x, i) =>
+                          i === idx
+                            ? { ...x, productId: pid, unitPrice: prod?.defaultPrice ?? x.unitPrice }
+                            : x
+                        )
+                      );
+                    }}
+                    className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs md:col-span-6"
+                  >
+                    {products.map((p) => (
+                      <option key={p.id} value={p.id}>{p.sku} — {p.name}</option>
+                    ))}
+                  </select>
+                  <input
+                    type="number"
+                    min="1"
+                    value={line.quantity}
+                    onChange={(e) =>
+                      setPoLines((prev) =>
+                        prev.map((x, i) => (i === idx ? { ...x, quantity: e.target.value } : x))
+                      )
+                    }
+                    placeholder="SL"
+                    className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs md:col-span-2"
+                  />
+                  <input
+                    type="number"
+                    min="0"
+                    value={line.unitPrice}
+                    onChange={(e) =>
+                      setPoLines((prev) =>
+                        prev.map((x, i) => (i === idx ? { ...x, unitPrice: e.target.value } : x))
+                      )
+                    }
+                    placeholder="Đơn giá (VNĐ)"
+                    className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs md:col-span-3"
+                  />
+                  <button
+                    type="button"
+                    disabled={poLines.length <= 1}
+                    onClick={() => setPoLines((prev) => prev.filter((_, i) => i !== idx))}
+                    className="inline-flex items-center justify-center rounded-md border border-[#dce3d5] text-[#526071] hover:bg-red-50 hover:text-red-700 disabled:opacity-30"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               ))}
-            </select>
-            <select value={poPurpose} onChange={(e) => setPoPurpose(e.target.value)} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs">
-              <option value="PRODUCTION">Mua cho Sản xuất</option>
-              <option value="RD">Mua cho Nghiên cứu</option>
-              <option value="OEM">Mua OEM</option>
-            </select>
-            <select value={poProdId} onChange={(e) => setPoProdId(e.target.value)} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs">
-              {products.map((p) => (
-                <option key={p.id} value={p.id}>{p.sku} — {p.name}</option>
-              ))}
-            </select>
-            <input type="number" min="1" value={poQty} onChange={(e) => setPoQty(e.target.value)} placeholder="SL" className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs" />
-            <input type="number" min="0" value={poPrice} onChange={(e) => setPoPrice(e.target.value)} placeholder="Đơn giá" className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs" />
-            <button type="submit" disabled={submitting || !poSupId || !poProdId} className="inline-flex items-center justify-center gap-1 rounded-md bg-[#3e5629] px-3 py-1.5 text-xs font-semibold text-white">
-              <Plus className="h-3.5 w-3.5" /> Lập PO
-            </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() =>
+                  setPoLines((prev) => [
+                    ...prev,
+                    { productId: products[0]?.id ?? "", quantity: "1", unitPrice: "0" },
+                  ])
+                }
+                className="inline-flex items-center gap-1 rounded-md border border-[#3e5629] px-2.5 py-1 text-xs font-semibold text-[#3e5629] hover:bg-[#f4f7f1]"
+              >
+                <Plus className="h-3.5 w-3.5" /> Thêm dòng hàng
+              </button>
+              <div className="flex items-center gap-3">
+                <span className="text-xs text-[#526071]">
+                  Tạm tính:{" "}
+                  <strong className="font-mono text-[#121826]">
+                    {poSubtotal.toLocaleString("vi-VN")} ₫
+                  </strong>
+                </span>
+                <button
+                  type="submit"
+                  disabled={submitting || !poSupId}
+                  className="inline-flex items-center gap-1 rounded-md bg-[#3e5629] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#2f431f]"
+                >
+                  <Plus className="h-3.5 w-3.5" /> Lập PO
+                </button>
+              </div>
+            </div>
           </form>
 
           <div className="overflow-x-auto rounded-xl border border-[#dce3d5] bg-white">
@@ -333,7 +652,7 @@ export function ProcurementModule() {
                 <tr>
                   <th className="px-3 py-2">Mã PO</th>
                   <th className="px-3 py-2">Nhà cung cấp</th>
-                  <th className="px-3 py-2">Mục đích</th>
+                  <th className="px-3 py-2">Hàng hóa / Giao dự kiến</th>
                   <th className="px-3 py-2">Trạng thái</th>
                   <th className="px-3 py-2 text-right">Tổng tiền</th>
                   <th className="px-3 py-2 text-right">Thao tác</th>
@@ -344,7 +663,15 @@ export function ProcurementModule() {
                   <tr key={po.id}>
                     <td className="px-3 py-2 font-mono font-semibold">{po.code}</td>
                     <td className="px-3 py-2">{po.supplierName}</td>
-                    <td className="px-3 py-2">{po.purchasePurpose}</td>
+                    <td className="px-3 py-2 text-[11px]">
+                      <div>
+                        {po.items.map((i) => `${i.sku} × ${Number(i.quantity)}`).join(", ")}
+                      </div>
+                      <div className="text-[10px] text-[#526071]">
+                        {po.purchasePurpose}
+                        {po.expectedDeliveryDate && ` • Dự kiến giao: ${po.expectedDeliveryDate}`}
+                      </div>
+                    </td>
                     <td className="px-3 py-2 font-semibold text-[#3e5629]">{po.status}</td>
                     <td className="px-3 py-2 text-right font-mono font-semibold">
                       {Number(po.grandTotal).toLocaleString("vi-VN")} đ
