@@ -8,6 +8,10 @@ import {
   departments,
   locations,
   products,
+  purchaseRequestItems,
+  purchaseRequests,
+  salesOrderItems,
+  salesOrders,
 } from "@/db/schema";
 import { requireAuth } from "@/lib/auth/rbac";
 import { nextDocumentCode } from "@/lib/sequence";
@@ -146,6 +150,67 @@ export async function POST(req: NextRequest) {
 
   try {
     const created = await db.transaction(async (tx) => {
+      // Guard #1: If PR_DEPT_ISSUE linked to PR, PR MUST be approved by Manager
+      if (data.slipType === "PR_DEPT_ISSUE" && data.purchaseRequestId) {
+        const [pr] = await tx
+          .select()
+          .from(purchaseRequests)
+          .where(eq(purchaseRequests.id, data.purchaseRequestId))
+          .limit(1);
+        if (!pr) {
+          throw new InventoryError("Không tìm thấy phiếu đề xuất (PR) liên kết.", "PR_NOT_FOUND", 404);
+        }
+        if (!["APPROVED", "PARTIAL_ISSUED"].includes(pr.status)) {
+          throw new InventoryError(
+            `Không thể xuất NVL cho phiếu đề xuất ${pr.code} chưa được Quản lý duyệt (trạng thái: ${pr.status}).`,
+            "PR_NOT_APPROVED",
+            400
+          );
+        }
+      }
+
+      // Guard #2: If SO_DELIVERY linked to SO, SO MUST be approved (not PENDING/REJECTED/CANCELED) & no over-delivery
+      let linkedSoItems: Array<typeof salesOrderItems.$inferSelect> = [];
+      if (data.slipType === "SO_DELIVERY" && data.salesOrderId) {
+        const [so] = await tx
+          .select()
+          .from(salesOrders)
+          .where(eq(salesOrders.id, data.salesOrderId))
+          .limit(1);
+        if (!so) {
+          throw new InventoryError("Không tìm thấy đơn hàng (SO) liên kết.", "SO_NOT_FOUND", 404);
+        }
+        if (so.approvalStatus === "PENDING" || so.approvalStatus === "REJECTED") {
+          throw new InventoryError(
+            `Đơn hàng ${so.code} (${so.orderType}) chưa được Quản lý duyệt (trạng thái: ${so.approvalStatus}). Chặn xuất kho.`,
+            "SO_NOT_APPROVED",
+            400
+          );
+        }
+        if (so.fulfillmentStatus === "CANCELED") {
+          throw new InventoryError(`Đơn hàng ${so.code} đã hủy, không thể xuất kho.`, "SO_CANCELED", 400);
+        }
+
+        linkedSoItems = await tx
+          .select()
+          .from(salesOrderItems)
+          .where(eq(salesOrderItems.salesOrderId, so.id));
+
+        for (const item of data.items) {
+          const match = linkedSoItems.find((li) => li.productId === item.productId);
+          if (match) {
+            const nextDelivered = Number(match.deliveredQty) + item.quantity;
+            if (nextDelivered > Number(match.quantity) + 0.0001) {
+              throw new InventoryError(
+                `Chặn giao vượt số lượng đặt trên ${so.code}: đã giao ${Number(match.deliveredQty)}, xuất thêm ${item.quantity} > đặt ${Number(match.quantity)}.`,
+                "OVER_DELIVERY_BLOCKED",
+                400
+              );
+            }
+          }
+        }
+      }
+
       const code = await nextDocumentCode(tx, "PG");
       const status = data.issueImmediately ? "ISSUED" : "PREPARING";
       const [slip] = await tx
@@ -199,6 +264,65 @@ export async function POST(req: NextRequest) {
             notes: `Xuất kho ${slip.code}`,
             actorId: auth.user.id,
           });
+        }
+
+        // Cross-module Sync #3: Update linked SO deliveredQty, fulfillmentStatus & lock SO
+        if (data.slipType === "SO_DELIVERY" && data.salesOrderId && linkedSoItems.length > 0) {
+          for (const item of data.items) {
+            const match = linkedSoItems.find((li) => li.productId === item.productId);
+            if (match) {
+              const newDeliv = Number(match.deliveredQty) + item.quantity;
+              match.deliveredQty = newDeliv.toFixed(4);
+              await tx
+                .update(salesOrderItems)
+                .set({ deliveredQty: newDeliv.toFixed(4) })
+                .where(eq(salesOrderItems.id, match.id));
+            }
+          }
+          const allDelivered = linkedSoItems.every(
+            (li) => Number(li.deliveredQty) >= Number(li.quantity)
+          );
+          await tx
+            .update(salesOrders)
+            .set({
+              fulfillmentStatus: allDelivered ? "DELIVERED" : "PARTIAL",
+              isLocked: true,
+              updatedBy: auth.user.id,
+              updatedAt: new Date(),
+              version: sql`${salesOrders.version} + 1`,
+            })
+            .where(eq(salesOrders.id, data.salesOrderId));
+        }
+
+        // Cross-module Sync #4: Update linked PR issuedQty & PR status
+        if (data.slipType === "PR_DEPT_ISSUE" && data.purchaseRequestId) {
+          const prLines = await tx
+            .select()
+            .from(purchaseRequestItems)
+            .where(eq(purchaseRequestItems.purchaseRequestId, data.purchaseRequestId));
+          for (const item of data.items) {
+            const match = prLines.find((pl) => pl.productId === item.productId);
+            if (match) {
+              const newIssued = Number(match.issuedQty) + item.quantity;
+              match.issuedQty = newIssued.toFixed(4);
+              await tx
+                .update(purchaseRequestItems)
+                .set({ issuedQty: newIssued.toFixed(4) })
+                .where(eq(purchaseRequestItems.id, match.id));
+            }
+          }
+          const allIssued =
+            prLines.length > 0 &&
+            prLines.every((pl) => Number(pl.issuedQty) >= Number(pl.requestedQty));
+          await tx
+            .update(purchaseRequests)
+            .set({
+              status: allIssued ? "COMPLETED" : "PARTIAL_ISSUED",
+              updatedBy: auth.user.id,
+              updatedAt: new Date(),
+              version: sql`${purchaseRequests.version} + 1`,
+            })
+            .where(eq(purchaseRequests.id, data.purchaseRequestId));
         }
       }
 

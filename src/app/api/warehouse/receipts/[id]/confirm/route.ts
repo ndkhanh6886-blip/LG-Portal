@@ -6,6 +6,10 @@ import {
   deptReturnRequests,
   goodsReceiptItems,
   goodsReceipts,
+  productionOrders,
+  purchaseOrderItems,
+  purchaseOrders,
+  qcRecords,
   rmaQcInspections,
 } from "@/db/schema";
 import { requireAuth } from "@/lib/auth/rbac";
@@ -180,6 +184,77 @@ export async function POST(
           notes: `Xác nhận ${receipt.code}`,
           actorId: auth.user.id,
         });
+      }
+
+      // Cross-module Sync #1: If PN is linked to a PO, update purchase_order_items.receivedQty & PO status
+      if (receipt.purchaseOrderId) {
+        const poLines = await tx
+          .select()
+          .from(purchaseOrderItems)
+          .where(eq(purchaseOrderItems.purchaseOrderId, receipt.purchaseOrderId));
+
+        for (const line of lines) {
+          const match = poLines.find((pl) => pl.productId === line.productId);
+          if (match) {
+            const newRecv = Number(match.receivedQty) + Number(line.quantity);
+            match.receivedQty = newRecv.toFixed(4);
+            await tx
+              .update(purchaseOrderItems)
+              .set({ receivedQty: newRecv.toFixed(4) })
+              .where(eq(purchaseOrderItems.id, match.id));
+          }
+        }
+
+        const allReceived =
+          poLines.length > 0 &&
+          poLines.every((pl) => Number(pl.receivedQty) >= Number(pl.quantity));
+        await tx
+          .update(purchaseOrders)
+          .set({
+            status: allReceived ? "COMPLETED" : "PARTIAL_RECEIVED",
+            updatedBy: auth.user.id,
+            updatedAt: new Date(),
+            version: sql`${purchaseOrders.version} + 1`,
+          })
+          .where(eq(purchaseOrders.id, receipt.purchaseOrderId));
+      }
+
+      // Cross-module Sync #2: If PN is PRODUCTION_FG / PRODUCTION_DEMO linked to QC_RECORD, update LSX stockedQty & stageStatus
+      if (
+        (receipt.receiptType === "PRODUCTION_FG" || receipt.receiptType === "PRODUCTION_DEMO") &&
+        receipt.sourceRefType === "QC_RECORD" &&
+        receipt.sourceRefId
+      ) {
+        const [qc] = await tx
+          .select({ productionOrderId: qcRecords.productionOrderId })
+          .from(qcRecords)
+          .where(eq(qcRecords.id, receipt.sourceRefId))
+          .limit(1);
+
+        if (qc) {
+          const [lsx] = await tx
+            .select()
+            .from(productionOrders)
+            .where(eq(productionOrders.id, qc.productionOrderId))
+            .limit(1);
+
+          if (lsx) {
+            const totalAdded = lines.reduce((sum, l) => sum + Number(l.quantity), 0);
+            const newStocked = Number(lsx.stockedQty) + totalAdded;
+            const nextStage =
+              newStocked >= Number(lsx.plannedQty) ? "COMPLETED" : "PARTIAL_STOCKED";
+            await tx
+              .update(productionOrders)
+              .set({
+                stockedQty: newStocked.toFixed(4),
+                stageStatus: nextStage,
+                updatedBy: auth.user.id,
+                updatedAt: new Date(),
+                version: sql`${productionOrders.version} + 1`,
+              })
+              .where(eq(productionOrders.id, lsx.id));
+          }
+        }
       }
 
       await writeAuditLog(tx, {

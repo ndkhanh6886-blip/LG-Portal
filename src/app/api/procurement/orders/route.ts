@@ -9,6 +9,7 @@ import {
   purchaseOrderItems,
   purchaseOrders,
   purchaseRequestItems,
+  purchaseRequests,
 } from "@/db/schema";
 import { requireAuth } from "@/lib/auth/rbac";
 import { nextDocumentCode } from "@/lib/sequence";
@@ -261,6 +262,34 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Không tìm thấy PO gốc để nhân đôi." }, { status: 404 });
     }
     return NextResponse.json({ item: dup }, { status: 201 });
+  }
+
+  // Guard: Every linked PR item MUST belong to a Manager-approved PR
+  const linkedPrItemIds = data.items
+    .map((i) => i.purchaseRequestItemId)
+    .filter((id): id is string => Boolean(id));
+  if (linkedPrItemIds.length > 0) {
+    const prChecks = await db
+      .select({
+        prItemId: purchaseRequestItems.id,
+        prCode: purchaseRequests.code,
+        prStatus: purchaseRequests.status,
+      })
+      .from(purchaseRequestItems)
+      .innerJoin(purchaseRequests, eq(purchaseRequestItems.purchaseRequestId, purchaseRequests.id))
+      .where(inArray(purchaseRequestItems.id, linkedPrItemIds));
+
+    for (const chk of prChecks) {
+      if (!["APPROVED", "PARTIAL_ISSUED"].includes(chk.prStatus)) {
+        return NextResponse.json(
+          {
+            error: `Không thể lập PO từ phiếu đề xuất ${chk.prCode} chưa được Quản lý duyệt (trạng thái: ${chk.prStatus}).`,
+            code: "PR_NOT_APPROVED",
+          },
+          { status: 400 }
+        );
+      }
+    }
   }
 
   const totals = computeDocumentTotals(data.items, data.vatRate, data.taxInclusive);
