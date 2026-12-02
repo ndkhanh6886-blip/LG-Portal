@@ -19,6 +19,8 @@ import {
   PanelLeftOpen,
 } from "lucide-react";
 import { WarehouseModule } from "@/components/warehouse/WarehouseModule";
+import { SalesModule } from "@/components/sales/SalesModule";
+import { ProcurementModule } from "@/components/procurement/ProcurementModule";
 
 export interface NavUserSummary {
   id: string;
@@ -263,10 +265,14 @@ export function AppShell({ user }: { user: NavUserSummary }) {
         <main className="flex-1 p-5">
           {activeTab?.key === "warehouse" ? (
             <WarehouseModule />
+          ) : activeTab?.key === "sales" ? (
+            <SalesModule />
+          ) : activeTab?.key === "procurement" ? (
+            <ProcurementModule />
           ) : (
             <div className="rounded-xl border border-[#dce3d5] bg-white p-6 shadow-xs">
               <div className="inline-flex rounded-full bg-[#f4f7f1] px-3 py-1 text-xs font-semibold text-[#3e5629]">
-                Phase 1–2 Active • Sẵn sàng mở rộng
+                Phase 1–3 Active • Sẵn sàng mở rộng
               </div>
               <h2 className="mt-3 text-xl font-bold text-[#121826]">
                 Phân hệ: {activeTab?.label ?? "Tổng quan"}
