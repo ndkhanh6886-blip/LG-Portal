@@ -24,6 +24,7 @@ import { ProcurementModule } from "@/components/procurement/ProcurementModule";
 import { AssemblyModule } from "@/components/production/AssemblyModule";
 import { RdModule } from "@/components/rd/RdModule";
 import { QcModule } from "@/components/qc/QcModule";
+import { AccountingModule } from "@/components/accounting/AccountingModule";
 
 export interface NavUserSummary {
   id: string;
@@ -116,6 +117,31 @@ export function AppShell({ user }: { user: NavUserSummary }) {
   const [activeKey, setActiveKey] = useState<string>(visibleTabs[0]?.key ?? "warehouse");
   const [loggingOut, setLoggingOut] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
+  const [alertsOpen, setAlertsOpen] = useState(false);
+  const [alertsList, setAlertsList] = useState<
+    Array<{ id: string; alertCode: string; severity: string; title: string; message: string }>
+  >([]);
+
+  useEffect(() => {
+    void fetch("/api/alerts")
+      .then((r) => (r.ok ? r.json() : { items: [] }))
+      .then((d: { items?: Array<{ id: string; alertCode: string; severity: string; title: string; message: string }> }) => {
+        setAlertsList(d.items ?? []);
+      });
+  }, []);
+
+  async function refreshAlertsSweep() {
+    const res = await fetch("/api/alerts", { method: "POST" });
+    if (res.ok) {
+      const listRes = await fetch("/api/alerts");
+      if (listRes.ok) {
+        const d = (await listRes.json()) as {
+          items?: Array<{ id: string; alertCode: string; severity: string; title: string; message: string }>;
+        };
+        setAlertsList(d.items ?? []);
+      }
+    }
+  }
 
   useEffect(() => {
     try {
@@ -255,13 +281,54 @@ export function AppShell({ user }: { user: NavUserSummary }) {
               <Building2 className="h-3.5 w-3.5" />
               HCMC Head Office &amp; Tay Ninh Factory
             </span>
-            <button
-              type="button"
-              aria-label="Thông báo"
-              className="rounded-lg border border-[#dce3d5] p-2 text-[#526071] hover:bg-[#f4f7f1]"
-            >
-              <Bell className="h-4 w-4" />
-            </button>
+            <div className="relative">
+              <button
+                type="button"
+                aria-label="Thông báo cảnh báo"
+                onClick={() => setAlertsOpen((v) => !v)}
+                className="relative rounded-lg border border-[#dce3d5] p-2 text-[#526071] hover:bg-[#f4f7f1]"
+              >
+                <Bell className="h-4 w-4" />
+                {alertsList.length > 0 && (
+                  <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-bold text-white">
+                    {alertsList.length}
+                  </span>
+                )}
+              </button>
+              {alertsOpen && (
+                <div className="absolute right-0 z-50 mt-2 w-80 rounded-xl border border-[#dce3d5] bg-white p-3 shadow-lg">
+                  <div className="flex items-center justify-between border-b border-[#eef2ea] pb-2">
+                    <span className="text-xs font-bold text-[#3e5629]">
+                      Cảnh báo hệ thống ({alertsList.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void refreshAlertsSweep()}
+                      className="text-[11px] font-semibold text-[#3e5629] hover:underline"
+                    >
+                      Quét ngay
+                    </button>
+                  </div>
+                  <div className="mt-2 max-h-64 space-y-2 overflow-y-auto">
+                    {alertsList.length === 0 ? (
+                      <div className="py-4 text-center text-xs text-[#526071]">
+                        Không có cảnh báo tồn đọng.
+                      </div>
+                    ) : (
+                      alertsList.map((a) => (
+                        <div
+                          key={a.id}
+                          className="rounded-lg border border-[#eef2ea] bg-[#f8faf6] p-2 text-xs"
+                        >
+                          <div className="font-semibold text-[#121826]">{a.title}</div>
+                          <div className="mt-0.5 text-[11px] text-[#526071]">{a.message}</div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         </header>
 
@@ -278,10 +345,12 @@ export function AppShell({ user }: { user: NavUserSummary }) {
             <RdModule />
           ) : activeTab?.key === "qc" ? (
             <QcModule />
+          ) : activeTab?.key === "accounting" ? (
+            <AccountingModule />
           ) : (
             <div className="rounded-xl border border-[#dce3d5] bg-white p-6 shadow-xs">
               <div className="inline-flex rounded-full bg-[#f4f7f1] px-3 py-1 text-xs font-semibold text-[#3e5629]">
-                Phase 1–4 Active • Sẵn sàng mở rộng
+                Phase 1–5 Active • Sẵn sàng mở rộng
               </div>
               <h2 className="mt-3 text-xl font-bold text-[#121826]">
                 Phân hệ: {activeTab?.label ?? "Tổng quan"}
