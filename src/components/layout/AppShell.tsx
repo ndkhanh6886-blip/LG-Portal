@@ -21,6 +21,9 @@ import {
 import { WarehouseModule } from "@/components/warehouse/WarehouseModule";
 import { SalesModule } from "@/components/sales/SalesModule";
 import { ProcurementModule } from "@/components/procurement/ProcurementModule";
+import { AssemblyModule } from "@/components/production/AssemblyModule";
+import { RdModule } from "@/components/rd/RdModule";
+import { QcModule } from "@/components/qc/QcModule";
 
 export interface NavUserSummary {
   id: string;
@@ -269,10 +272,16 @@ export function AppShell({ user }: { user: NavUserSummary }) {
             <SalesModule />
           ) : activeTab?.key === "procurement" ? (
             <ProcurementModule />
+          ) : activeTab?.key === "assembly" ? (
+            <AssemblyModule />
+          ) : activeTab?.key === "rd" ? (
+            <RdModule />
+          ) : activeTab?.key === "qc" ? (
+            <QcModule />
           ) : (
             <div className="rounded-xl border border-[#dce3d5] bg-white p-6 shadow-xs">
               <div className="inline-flex rounded-full bg-[#f4f7f1] px-3 py-1 text-xs font-semibold text-[#3e5629]">
-                Phase 1–3 Active • Sẵn sàng mở rộng
+                Phase 1–4 Active • Sẵn sàng mở rộng
               </div>
               <h2 className="mt-3 text-xl font-bold text-[#121826]">
                 Phân hệ: {activeTab?.label ?? "Tổng quan"}
