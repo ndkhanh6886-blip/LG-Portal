@@ -1,7 +1,15 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { Plus, RefreshCw, CheckCircle2, AlertTriangle } from "lucide-react";
+import {
+  Plus,
+  RefreshCw,
+  CheckCircle2,
+  AlertTriangle,
+  Upload,
+  FileText,
+  Undo2,
+} from "lucide-react";
 
 interface PartnerOpt {
   id: string;
@@ -22,6 +30,31 @@ interface RdOpt {
   title: string;
 }
 
+interface StepFile {
+  id: string;
+  originalName: string;
+  sizeBytes: number;
+}
+
+interface TicketStep {
+  id: string;
+  stepNo: number;
+  stepName: string;
+  ownerRole: string;
+  status: string;
+  reviewDecision: string;
+  summary: string | null;
+  files: StepFile[];
+}
+
+interface StepDef {
+  stepNo: number;
+  stepName: string;
+  ownerRole: string;
+  requiresFile: boolean;
+  deliverableHint: string;
+}
+
 interface TicketRow {
   id: string;
   code: string;
@@ -34,6 +67,7 @@ interface TicketRow {
   status: string;
   reportSummary: string | null;
   version: number;
+  steps: TicketStep[];
 }
 
 interface FeasibilityRow {
@@ -43,24 +77,6 @@ interface FeasibilityRow {
   recommendation: string;
   technicalNotes: string | null;
 }
-
-const STEP_LABELS_DEMO: Record<number, string> = {
-  1: "B1: Đề xuất (KD)",
-  2: "B2: Lập kế hoạch (APP)",
-  3: "B3: Duyệt kế hoạch (Quản lý)",
-  4: "B4: Tiến hành Demo (APP)",
-  5: "B5: Báo cáo sau Demo (APP)",
-  6: "B6: Chăm sóc KH (KD)",
-};
-
-const STEP_LABELS_INCIDENT: Record<number, string> = {
-  1: "B1: Tiếp nhận sự cố (KD)",
-  2: "B2: Lập kế hoạch (APP)",
-  3: "B3: Duyệt kế hoạch (Quản lý)",
-  4: "B4: Tiến hành xử lý (APP)",
-  5: "B5: Báo cáo kết quả (APP)",
-  6: "B6: Chăm sóc KH (KD)",
-};
 
 export function ApplicationModule() {
   const [subTab, setSubTab] = useState<"demo" | "incident" | "feasibility">("demo");
@@ -73,14 +89,23 @@ export function ApplicationModule() {
   const [products, setProducts] = useState<ProductOpt[]>([]);
   const [rdProjects, setRdProjects] = useState<RdOpt[]>([]);
   const [tickets, setTickets] = useState<TicketRow[]>([]);
+  const [demoDefs, setDemoDefs] = useState<StepDef[]>([]);
+  const [incidentDefs, setIncidentDefs] = useState<StepDef[]>([]);
   const [feasibilities, setFeasibilities] = useState<FeasibilityRow[]>([]);
 
+  const [selectedTicketId, setSelectedTicketId] = useState("");
+
+  // Create ticket form
   const [partnerId, setPartnerId] = useState("");
   const [demoProdId, setDemoProdId] = useState("");
   const [serialNo, setSerialNo] = useState("");
   const [returnDue, setReturnDue] = useState("");
   const [summary, setSummary] = useState("");
 
+  // Stage-gate form
+  const [gateNotes, setGateNotes] = useState("");
+
+  // Feasibility form
   const [rdId, setRdId] = useState("");
   const [rec, setRec] = useState<"FEASIBLE" | "NOT_FEASIBLE" | "NEED_INFO">("FEASIBLE");
   const [techNotes, setTechNotes] = useState("");
@@ -107,6 +132,8 @@ export function ApplicationModule() {
       setProducts(pData.items ?? []);
       setRdProjects(rData.items ?? []);
       setTickets(tData.items ?? []);
+      setDemoDefs(tData.demoStepDefinitions ?? []);
+      setIncidentDefs(tData.incidentStepDefinitions ?? []);
       setFeasibilities(fData.items ?? []);
       if (cData.items?.[0]) setPartnerId((prev) => prev || cData.items[0].id);
       if (rData.items?.[0]) setRdId((prev) => prev || rData.items[0].id);
@@ -121,6 +148,78 @@ export function ApplicationModule() {
     void loadAll();
   }, [loadAll]);
 
+  const filteredTickets = tickets.filter((t) =>
+    subTab === "demo"
+      ? t.ticketType === "DEMO_6_STEPS"
+      : t.ticketType === "INCIDENT_6_STEPS" || t.ticketType === "INSTALLATION_TRAINING"
+  );
+
+  const activeTicket =
+    filteredTickets.find((t) => t.id === selectedTicketId) ?? filteredTickets[0] ?? null;
+  const activeDefs = activeTicket?.ticketType === "DEMO_6_STEPS" ? demoDefs : incidentDefs;
+  const nextStepNo = activeTicket ? activeTicket.currentStep + 1 : 1;
+  const nextStepRow = activeTicket?.steps.find((s) => s.stepNo === nextStepNo) ?? null;
+  const nextStepDef = activeDefs.find((d) => d.stepNo === nextStepNo) ?? null;
+
+  async function handleUploadStepFile(stepId: string, file: File) {
+    setSubmitting(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      fd.append("entityType", "APP_TICKET_STEP");
+      fd.append("entityId", stepId);
+      fd.append("accessScope", "PUBLIC_INTERNAL");
+      const res = await fetch("/api/files/upload", { method: "POST", body: fd });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        setError(data.error ?? `Lỗi tải lên hồ sơ bằng chứng (HTTP ${res.status}).`);
+        return;
+      }
+      setNotice(`Đã tải lên bằng chứng "${file.name}" an toàn.`);
+      await loadAll();
+    } catch {
+      setError("Lỗi kết nối khi tải lên file.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleGateSubmit(decision: "APPROVE" | "REJECT_TO_PREVIOUS") {
+    if (!activeTicket || submitting) return;
+    setSubmitting(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch(`/api/app/tickets/${activeTicket.id}/advance`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          version: activeTicket.version,
+          decision,
+          reportSummary: gateNotes || undefined,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        setError(data.error ?? `Không thể chuyển bước (HTTP ${res.status}).`);
+        return;
+      }
+      setNotice(
+        decision === "REJECT_TO_PREVIOUS"
+          ? `Đã trả kế hoạch ${activeTicket.code} về bước trước để chỉnh sửa.`
+          : `Đã thẩm định và hoàn tất Bước ${nextStepNo}/6 cho ${activeTicket.code}.`
+      );
+      setGateNotes("");
+      await loadAll();
+    } catch {
+      setError("Mất kết nối máy chủ.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   async function apiPost(url: string, payload: unknown, okMsg: string) {
     if (submitting) return;
     setSubmitting(true);
@@ -132,12 +231,13 @@ export function ApplicationModule() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      const data = (await res.json().catch(() => ({}))) as { error?: string; item?: { id: string } };
       if (!res.ok) {
         setError(data.error ?? `Thao tác APP thất bại (HTTP ${res.status}).`);
         return;
       }
       setNotice(okMsg);
+      if (data.item?.id) setSelectedTicketId(data.item.id);
       await loadAll();
     } catch {
       setError("Mất kết nối máy chủ.");
@@ -146,20 +246,14 @@ export function ApplicationModule() {
     }
   }
 
-  const filteredTickets = tickets.filter((t) =>
-    subTab === "demo"
-      ? t.ticketType === "DEMO_6_STEPS"
-      : t.ticketType === "INCIDENT_6_STEPS" || t.ticketType === "INSTALLATION_TRAINING"
-  );
-
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#dce3d5] pb-2">
         <div className="flex flex-wrap gap-1.5">
           {(
             [
-              ["demo", "Quy trình Demo sản phẩm (6 bước)"],
-              ["incident", "Xử lý sự cố & Lắp đặt (6 bước / Serial)"],
+              ["demo", "Demo sản phẩm (Stage-Gate 6 bước)"],
+              ["incident", "Xử lý sự cố & Lắp đặt (Stage-Gate 6 bước)"],
               ["feasibility", "Đánh giá tính khả thi R&D (Bước 2)"],
             ] as const
           ).map(([k, label]) => (
@@ -202,7 +296,7 @@ export function ApplicationModule() {
       )}
 
       {(subTab === "demo" || subTab === "incident") && (
-        <div className="space-y-3">
+        <div className="space-y-4">
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -216,7 +310,7 @@ export function ApplicationModule() {
                   demoReturnDueDate: subTab === "demo" && returnDue ? returnDue : null,
                   reportSummary: summary || null,
                 },
-                `Đã tạo phiếu ${subTab === "demo" ? "Demo sản phẩm" : "Xử lý sự cố"} (Bước 1/6).`
+                `Đã khởi tạo phiếu ${subTab === "demo" ? "Demo sản phẩm" : "Xử lý sự cố"} (Bước 1/6).`
               );
               setSerialNo("");
               setSummary("");
@@ -230,7 +324,7 @@ export function ApplicationModule() {
               ))}
             </select>
             <select value={demoProdId} onChange={(e) => setDemoProdId(e.target.value)} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs">
-              <option value="">-- Thiết bị (nếu có) --</option>
+              <option value="">-- Thiết bị --</option>
               {products.map((p) => (
                 <option key={p.id} value={p.id}>{p.sku} — {p.name}</option>
               ))}
@@ -239,65 +333,174 @@ export function ApplicationModule() {
             {subTab === "demo" ? (
               <input type="date" value={returnDue} onChange={(e) => setReturnDue(e.target.value)} title="Hạn thu hồi máy Demo" className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs" />
             ) : (
-              <input value={summary} onChange={(e) => setSummary(e.target.value)} placeholder="Mô tả sự cố..." className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs" />
+              <input value={summary} onChange={(e) => setSummary(e.target.value)} placeholder="Hiện tượng lỗi..." className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs" />
             )}
-            <input value={summary} onChange={(e) => setSummary(e.target.value)} placeholder="Ghi chú kế hoạch..." className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs" />
+            <input value={summary} onChange={(e) => setSummary(e.target.value)} placeholder="Yêu cầu khách hàng / Mục tiêu..." className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs" />
             <button type="submit" disabled={submitting || !partnerId} className="inline-flex items-center justify-center gap-1 rounded-md bg-[#3e5629] px-3 py-1.5 text-xs font-semibold text-white">
               <Plus className="h-3.5 w-3.5" /> Đề xuất (B1)
             </button>
           </form>
 
-          <div className="space-y-2.5">
-            {filteredTickets.map((t) => {
-              const stepMap = t.ticketType === "DEMO_6_STEPS" ? STEP_LABELS_DEMO : STEP_LABELS_INCIDENT;
-              const nextStepNo = t.currentStep + 1;
-              return (
-                <div key={t.id} className="rounded-xl border border-[#dce3d5] bg-white p-3.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="text-xs">
-                      <span className="font-mono font-bold text-[#3e5629]">{t.code}</span> —{" "}
-                      <span className="font-semibold">{t.partnerName}</span>
-                      {t.deviceSerialNo && <span className="ml-2 font-mono text-[11px] text-[#526071]">SN: {t.deviceSerialNo}</span>}
-                      {t.demoReturnDueDate && (
-                        <span className="ml-2 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">
-                          Hạn thu hồi: {t.demoReturnDueDate}
-                        </span>
-                      )}
-                    </div>
-                    {nextStepNo <= 6 && (
-                      <button
-                        type="button"
-                        disabled={submitting}
-                        onClick={() =>
-                          void apiPost(
-                            `/api/app/tickets/${t.id}/advance`,
-                            { version: t.version },
-                            `Đã chuyển ${t.code} sang ${stepMap[nextStepNo]}.`
-                          )
-                        }
-                        className="rounded-md bg-[#3e5629] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#2f431f]"
-                      >
-                        Chuyển → {stepMap[nextStepNo]}
-                      </button>
-                    )}
+          {/* 2-Column Stage-Gate Workbench (same rigor as R&D ISO 13485) */}
+          <div className="grid gap-4 lg:grid-cols-3">
+            <div className="space-y-1.5 rounded-xl border border-[#dce3d5] bg-white p-3">
+              <div className="text-xs font-bold text-[#3e5629]">
+                Danh sách phiếu ({filteredTickets.length})
+              </div>
+              {filteredTickets.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setSelectedTicketId(t.id)}
+                  className={`w-full rounded-lg border p-2.5 text-left text-xs transition ${
+                    activeTicket?.id === t.id
+                      ? "border-[#3e5629] bg-[#f4f7f1]"
+                      : "border-[#eef2ea] hover:bg-[#f8faf6]"
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono font-bold text-[#3e5629]">{t.code}</span>
+                    <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-semibold">
+                      B{t.currentStep}/6
+                    </span>
                   </div>
-                  <div className="mt-2.5 grid grid-cols-3 gap-1.5 md:grid-cols-6">
-                    {[1, 2, 3, 4, 5, 6].map((s) => (
-                      <div
-                        key={s}
-                        className={`rounded px-2 py-1 text-center text-[10px] font-medium ${
-                          s <= t.currentStep
-                            ? "bg-[#3e5629] text-white"
-                            : "bg-[#f4f7f1] text-[#526071]"
-                        }`}
-                      >
-                        {stepMap[s]}
+                  <div className="mt-0.5 font-semibold text-[#121826]">{t.partnerName}</div>
+                  <div className="mt-0.5 text-[10px] text-[#526071]">
+                    {t.deviceSerialNo ? `SN: ${t.deviceSerialNo}` : ""}
+                    {t.demoReturnDueDate ? ` • Thu hồi: ${t.demoReturnDueDate}` : ""}
+                  </div>
+                </button>
+              ))}
+            </div>
+
+            <div className="space-y-3 rounded-xl border border-[#dce3d5] bg-white p-4 lg:col-span-2">
+              {!activeTicket ? (
+                <div className="py-8 text-center text-xs text-[#526071]">
+                  Chọn một phiếu bên trái để kiểm soát hồ sơ, bằng chứng và phê duyệt từng bước.
+                </div>
+              ) : (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#eef2ea] pb-2">
+                    <div>
+                      <span className="font-mono text-xs font-bold text-[#3e5629]">
+                        {activeTicket.code}
+                      </span>{" "}
+                      <span className="text-sm font-bold">{activeTicket.partnerName}</span>
+                    </div>
+                    <span className="rounded-full bg-[#f4f7f1] px-2.5 py-0.5 text-[11px] font-semibold text-[#3e5629]">
+                      Bước {activeTicket.currentStep}/6 ({activeTicket.status})
+                    </span>
+                  </div>
+
+                  {nextStepRow && nextStepDef && (
+                    <div className="rounded-xl border border-[#3e5629]/30 bg-[#f8faf6] p-3.5 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-xs font-bold text-[#3e5629]">
+                          Cổng kiểm soát tiếp theo — B{nextStepDef.stepNo}: {nextStepDef.stepName}
+                        </div>
+                        {nextStepDef.requiresFile && (
+                          <span className="rounded bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
+                            BẮT BUỘC FILE BIÊN BẢN / BÁO CÁO
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-[#526071]">{nextStepDef.deliverableHint}</p>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[#3e5629] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#3e5629] hover:bg-[#f4f7f1]">
+                          <Upload className="h-3.5 w-3.5" />
+                          Tải biên bản / báo cáo / ảnh hiện trường
+                          <input
+                            type="file"
+                            className="hidden"
+                            accept=".pdf,.docx,.xlsx,.png,.jpg"
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              if (f) void handleUploadStepFile(nextStepRow.id, f);
+                              e.target.value = "";
+                            }}
+                          />
+                        </label>
+                        <span className="text-[11px] text-[#526071]">
+                          Đã tải: <strong>{nextStepRow.files.length}</strong> tệp
+                        </span>
+                        {nextStepRow.files.map((f) => (
+                          <a
+                            key={f.id}
+                            href={`/api/files/${f.id}/download`}
+                            className="inline-flex items-center gap-1 rounded bg-white px-2 py-0.5 text-[11px] text-blue-700 underline"
+                          >
+                            <FileText className="h-3 w-3" /> {f.originalName}
+                          </a>
+                        ))}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          value={gateNotes}
+                          onChange={(e) => setGateNotes(e.target.value)}
+                          placeholder="Nội dung kế hoạch / Biên bản hiện trường / Phản hồi KH / Lý do trả sửa..."
+                          className="flex-1 rounded-md border border-[#dce3d5] bg-white px-2.5 py-1.5 text-xs"
+                        />
+                        {activeTicket.currentStep >= 2 && (
+                          <button
+                            type="button"
+                            disabled={submitting}
+                            onClick={() => void handleGateSubmit("REJECT_TO_PREVIOUS")}
+                            className="inline-flex items-center gap-1 rounded-md border border-red-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50"
+                          >
+                            <Undo2 className="h-3.5 w-3.5" /> Trả sửa
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={submitting}
+                          onClick={() => void handleGateSubmit("APPROVE")}
+                          className="rounded-md bg-[#3e5629] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#2f431f]"
+                        >
+                          Xác nhận qua Bước {nextStepNo}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="divide-y divide-[#eef2ea] rounded-lg border border-[#eef2ea]">
+                    {activeTicket.steps.map((s) => (
+                      <div key={s.id} className="flex flex-wrap items-start justify-between gap-2 px-3 py-2 text-xs">
+                        <div>
+                          <span
+                            className={`mr-1.5 inline-block rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                              s.status === "COMPLETED"
+                                ? "bg-[#3e5629] text-white"
+                                : s.reviewDecision === "REVISION_REQUIRED"
+                                  ? "bg-red-100 text-red-700"
+                                  : "bg-[#f4f7f1] text-[#526071]"
+                            }`}
+                          >
+                            B{s.stepNo} ({s.ownerRole})
+                          </span>
+                          <span className="font-semibold">{s.stepName}</span>
+                          {s.summary && (
+                            <div className="mt-0.5 text-[11px] text-[#526071]">{s.summary}</div>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          {s.files.map((f) => (
+                            <a
+                              key={f.id}
+                              href={`/api/files/${f.id}/download`}
+                              className="inline-flex items-center gap-1 rounded border border-[#dce3d5] bg-[#f8faf6] px-2 py-0.5 text-[10px] text-blue-700 hover:underline"
+                            >
+                              <FileText className="h-3 w-3" /> {f.originalName}
+                            </a>
+                          ))}
+                        </div>
                       </div>
                     ))}
                   </div>
-                </div>
-              );
-            })}
+                </>
+              )}
+            </div>
           </div>
         </div>
       )}

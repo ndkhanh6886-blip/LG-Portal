@@ -3,6 +3,7 @@ import {
   uuid,
   varchar,
   text,
+  boolean,
   integer,
   numeric,
   date,
@@ -241,4 +242,76 @@ export const deviceCertificates = pgTable(
     uniqueIndex("device_certs_code_uq").on(t.code),
     index("device_certs_qc_idx").on(t.qcRecordId),
   ]
+);
+
+/**
+ * Device-Specific QC Inspection Protocols (Tiêu chuẩn & phương pháp kiểm định riêng cho từng model thiết bị).
+ */
+export const qcTestProtocols = pgTable(
+  "qc_test_protocols",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    productId: uuid("product_id")
+      .notNull()
+      .references(() => products.id, { onDelete: "restrict" }),
+    protocolCode: varchar("protocol_code", { length: 64 }).notNull(),
+    protocolVersion: varchar("protocol_version", { length: 24 }).notNull().default("V1.0"),
+    title: text("title").notNull(),
+    standardRef: text("standard_ref").notNull().default("ISO 13485 / IEC 61010-1"),
+    isActive: boolean("is_active").notNull().default(true),
+    createdBy: uuid("created_by")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("qc_protocols_active_prod_uq").on(t.productId).where(sql`${t.isActive} = true`),
+  ]
+);
+
+export const qcProtocolParameters = pgTable(
+  "qc_protocol_parameters",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    protocolId: uuid("protocol_id")
+      .notNull()
+      .references(() => qcTestProtocols.id, { onDelete: "cascade" }),
+    seqNo: integer("seq_no").notNull(),
+    /** HARDWARE | SOFTWARE | PERFORMANCE */
+    stageGroup: varchar("stage_group", { length: 16 }).notNull(),
+    parameterName: text("parameter_name").notNull(),
+    testMethod: text("test_method").notNull(),
+    /** NUMERIC_RANGE | PASS_FAIL */
+    evalType: varchar("eval_type", { length: 16 }).notNull().default("NUMERIC_RANGE"),
+    minValue: numeric("min_value", { precision: 18, scale: 4 }),
+    maxValue: numeric("max_value", { precision: 18, scale: 4 }),
+    unit: varchar("unit", { length: 32 }).default(""),
+    isCritical: boolean("is_critical").notNull().default(true),
+  },
+  (t) => [index("qc_proto_params_proto_idx").on(t.protocolId, t.seqNo)]
+);
+
+/**
+ * Actual measured values recorded per QC inspection — auto-graded by Server against protocol thresholds.
+ */
+export const qcRecordMeasurements = pgTable(
+  "qc_record_measurements",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    qcRecordId: uuid("qc_record_id")
+      .notNull()
+      .references(() => qcRecords.id, { onDelete: "cascade" }),
+    parameterId: uuid("parameter_id").references(() => qcProtocolParameters.id, {
+      onDelete: "restrict",
+    }),
+    stageGroup: varchar("stage_group", { length: 16 }).notNull(),
+    parameterName: text("parameter_name").notNull(),
+    specDisplay: text("spec_display").notNull(),
+    measuredValue: text("measured_value").notNull(),
+    /** PASS | FAIL */
+    result: varchar("result", { length: 8 }).notNull(),
+    isCritical: boolean("is_critical").notNull().default(true),
+    notes: text("notes"),
+  },
+  (t) => [index("qc_meas_record_idx").on(t.qcRecordId)]
 );

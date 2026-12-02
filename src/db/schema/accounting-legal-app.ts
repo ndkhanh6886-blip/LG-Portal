@@ -227,6 +227,35 @@ export const appTickets = pgTable(
   ]
 );
 
+/**
+ * Per-step structured deliverables, gate reviews, and audit history for 6-step APP tickets (Demo & Incident).
+ */
+export const appTicketSteps = pgTable(
+  "app_ticket_steps",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    ticketId: uuid("ticket_id")
+      .notNull()
+      .references(() => appTickets.id, { onDelete: "cascade" }),
+    stepNo: integer("step_no").notNull(),
+    stepName: text("step_name").notNull(),
+    ownerRole: varchar("owner_role", { length: 32 }).notNull(),
+    status: varchar("status", { length: 24 }).notNull().default("PENDING"),
+    /** PENDING | APPROVED | REVISION_REQUIRED */
+    reviewDecision: varchar("review_decision", { length: 24 }).notNull().default("PENDING"),
+    stepPayloadJson: text("step_payload_json"),
+    summary: text("summary"),
+    reviewedBy: uuid("reviewed_by").references(() => users.id, { onDelete: "restrict" }),
+    reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
+    completedBy: uuid("completed_by").references(() => users.id, { onDelete: "restrict" }),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex("app_ticket_step_uq").on(t.ticketId, t.stepNo),
+    index("app_ticket_steps_ticket_idx").on(t.ticketId),
+  ]
+);
+
 export const appFeasibilityReviews = pgTable("app_feasibility_reviews", {
   id: uuid("id").defaultRandom().primaryKey(),
   rdProjectId: uuid("rd_project_id")

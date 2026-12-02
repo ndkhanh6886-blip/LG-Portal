@@ -1,11 +1,24 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { desc, eq, sql } from "drizzle-orm";
+import { desc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { productionOrders, products, qcRecords } from "@/db/schema";
+import {
+  productionOrders,
+  products,
+  qcProtocolParameters,
+  qcRecordMeasurements,
+  qcRecords,
+} from "@/db/schema";
 import { requireAuth } from "@/lib/auth/rbac";
 import { nextDocumentCode } from "@/lib/sequence";
 import { writeAuditLog } from "@/lib/audit";
+import { gradeMeasurement } from "@/lib/qc/grading";
+
+const measurementInputSchema = z.object({
+  parameterId: z.string().uuid(),
+  measuredValue: z.string().trim().min(1),
+  notes: z.string().optional().nullable(),
+});
 
 const createQcSchema = z.object({
   productionOrderId: z.string().uuid(),
@@ -16,6 +29,7 @@ const createQcSchema = z.object({
   passedQty: z.coerce.number().min(0),
   failedQty: z.coerce.number().min(0),
   serialList: z.array(z.string().trim().min(1)).default([]),
+  measurements: z.array(measurementInputSchema).default([]),
   notes: z.string().optional().nullable(),
 });
 
@@ -28,7 +42,7 @@ export async function GET(req: NextRequest) {
   const pageSize = Math.min(100, Math.max(1, Number(searchParams.get("pageSize") ?? 25)));
 
   const [countRes] = await db.select({ total: sql<number>`count(*)::int` }).from(qcRecords);
-  const items = await db
+  const rows = await db
     .select({
       id: qcRecords.id,
       code: qcRecords.code,
@@ -58,8 +72,24 @@ export async function GET(req: NextRequest) {
     .limit(pageSize)
     .offset((page - 1) * pageSize);
 
+  const ids = rows.map((r) => r.id);
+  const meas =
+    ids.length === 0
+      ? []
+      : await db
+          .select()
+          .from(qcRecordMeasurements)
+          .where(inArray(qcRecordMeasurements.qcRecordId, ids));
+
+  const measByQc = new Map<string, typeof meas>();
+  for (const m of meas) {
+    const arr = measByQc.get(m.qcRecordId) ?? [];
+    arr.push(m);
+    measByQc.set(m.qcRecordId, arr);
+  }
+
   return NextResponse.json({
-    items,
+    items: rows.map((r) => ({ ...r, measurements: measByQc.get(r.id) ?? [] })),
     pagination: {
       page,
       pageSize,
@@ -112,12 +142,63 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  // Server-side auto-grading against device-specific QC protocol parameters
+  let hwStatus = data.hwStatus;
+  let swStatus = data.swStatus;
+  let perfStatus = data.perfStatus;
+  let criticalFailed = false;
+
+  const gradedMeasurements: Array<{
+    parameterId: string;
+    stageGroup: string;
+    parameterName: string;
+    specDisplay: string;
+    measuredValue: string;
+    result: "PASS" | "FAIL";
+    isCritical: boolean;
+    notes: string | null;
+  }> = [];
+
+  if (data.measurements.length > 0) {
+    const paramIds = data.measurements.map((m) => m.parameterId);
+    const paramRows = await db
+      .select()
+      .from(qcProtocolParameters)
+      .where(inArray(qcProtocolParameters.id, paramIds));
+    const paramMap = new Map(paramRows.map((p) => [p.id, p]));
+
+    for (const m of data.measurements) {
+      const p = paramMap.get(m.parameterId);
+      if (!p) continue;
+      const g = gradeMeasurement(p, m.measuredValue);
+      gradedMeasurements.push({
+        parameterId: p.id,
+        stageGroup: p.stageGroup,
+        parameterName: p.parameterName,
+        specDisplay: g.specDisplay,
+        measuredValue: m.measuredValue,
+        result: g.result,
+        isCritical: p.isCritical,
+        notes: m.notes ?? null,
+      });
+      if (g.result === "FAIL") {
+        if (p.stageGroup === "HARDWARE") hwStatus = "FAIL";
+        if (p.stageGroup === "SOFTWARE") swStatus = "FAIL";
+        if (p.stageGroup === "PERFORMANCE") perfStatus = "FAIL";
+        if (p.isCritical) criticalFailed = true;
+      }
+    }
+  }
+
+  const effectivePassed = criticalFailed ? 0 : data.passedQty;
+  const effectiveFailed = criticalFailed ? data.inspectedQty : data.failedQty;
   const allPass =
-    data.hwStatus === "PASS" &&
-    data.swStatus === "PASS" &&
-    data.perfStatus === "PASS" &&
-    data.passedQty > 0;
-  const overallResult = allPass ? "PASSED" : data.failedQty > 0 ? "FAILED" : "PENDING";
+    !criticalFailed &&
+    hwStatus === "PASS" &&
+    swStatus === "PASS" &&
+    perfStatus === "PASS" &&
+    effectivePassed > 0;
+  const overallResult = allPass ? "PASSED" : effectiveFailed > 0 || criticalFailed ? "FAILED" : "PENDING";
 
   const created = await db.transaction(async (tx) => {
     const code = await nextDocumentCode(tx, "QC");
@@ -129,12 +210,12 @@ export async function POST(req: NextRequest) {
         productId: lsx.productId,
         lotCode: lsx.autoLotCode,
         serialList: data.serialList,
-        hwStatus: data.hwStatus,
-        swStatus: data.swStatus,
-        perfStatus: data.perfStatus,
+        hwStatus,
+        swStatus,
+        perfStatus,
         inspectedQty: data.inspectedQty.toFixed(4),
-        passedQty: data.passedQty.toFixed(4),
-        failedQty: data.failedQty.toFixed(4),
+        passedQty: effectivePassed.toFixed(4),
+        failedQty: effectiveFailed.toFixed(4),
         overallResult,
         inspectedBy: auth.user.id,
         inspectedAt: new Date(),
@@ -144,6 +225,15 @@ export async function POST(req: NextRequest) {
       .returning();
 
     if (!qc) throw new Error("Failed to create QC record");
+
+    if (gradedMeasurements.length > 0) {
+      await tx.insert(qcRecordMeasurements).values(
+        gradedMeasurements.map((gm) => ({
+          qcRecordId: qc.id,
+          ...gm,
+        }))
+      );
+    }
 
     await tx
       .update(productionOrders)
@@ -155,10 +245,15 @@ export async function POST(req: NextRequest) {
       action: "QC_RECORD_CREATE",
       entityType: "QC_RECORD",
       entityId: qc.id,
-      afterJson: { code: qc.code, overallResult, passedQty: qc.passedQty },
+      afterJson: {
+        code: qc.code,
+        overallResult,
+        criticalFailed,
+        measurementCount: gradedMeasurements.length,
+      },
     });
     return qc;
   });
 
-  return NextResponse.json({ item: created }, { status: 201 });
+  return NextResponse.json({ item: created, measurements: gradedMeasurements }, { status: 201 });
 }

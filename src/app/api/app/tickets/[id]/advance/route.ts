@@ -2,14 +2,18 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { and, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { appTickets } from "@/db/schema";
+import { appTickets, appTicketSteps, fileAttachments } from "@/db/schema";
 import { hasPermission, requireAuth } from "@/lib/auth/rbac";
 import { writeAuditLog } from "@/lib/audit";
 
 const advanceSchema = z.object({
   version: z.number().int().min(1),
-  reportSummary: z.string().optional().nullable(),
+  decision: z.enum(["APPROVE", "REJECT_TO_PREVIOUS"]).default("APPROVE"),
+  reportSummary: z.string().trim().optional().nullable(),
+  stepPayload: z.record(z.string(), z.unknown()).optional(),
 });
+
+const STEPS_REQUIRING_EVIDENCE_FILE = new Set([4, 5]);
 
 const STEP_STATUS: Record<number, string> = {
   1: "PROPOSED",
@@ -21,9 +25,10 @@ const STEP_STATUS: Record<number, string> = {
 };
 
 /**
- * Advances 6-step Application workflow (Demo & Incident per V3 Section 7.1 & 7.3):
- * 1. Đề xuất (KD) -> 2. Lập kế hoạch (APP) -> 3. Duyệt kế hoạch (Quản lý) ->
- * 4. Tiến hành Demo/Xử lý (APP) -> 5. Báo cáo kết quả (APP) -> 6. Chăm sóc KH (KD).
+ * Enterprise Stage-Gate Enforcement for 6-step Application workflow (Demo & Incident):
+ * - Role checks: Step 3 (Manager/BOD), Steps 2/4/5 (APP Engineer).
+ * - Supports REJECT_TO_PREVIOUS at Gate Review (Step 3 -> rolls back to Step 2 with reason).
+ * - Enforces mandatory evidence file upload on Step 4 (Field Handover/Execution) & Step 5 (Final Report).
  */
 export async function POST(
   req: NextRequest,
@@ -42,13 +47,73 @@ export async function POST(
 
   const parsed = advanceSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: "Thiếu version hợp lệ." }, { status: 400 });
+    return NextResponse.json({ error: "Dữ liệu chuyển bước không hợp lệ." }, { status: 400 });
   }
 
+  const data = parsed.data;
   const [ticket] = await db.select().from(appTickets).where(eq(appTickets.id, id)).limit(1);
   if (!ticket) {
     return NextResponse.json({ error: "Không tìm thấy phiếu Application." }, { status: 404 });
   }
+
+  if (data.decision === "REJECT_TO_PREVIOUS") {
+    if (!hasPermission(auth.user, "app.ticket.approve")) {
+      return NextResponse.json(
+        { error: "Chỉ Quản lý / BGĐ mới có quyền trả kế hoạch về bước trước để chỉnh sửa." },
+        { status: 403 }
+      );
+    }
+    if (!data.reportSummary || data.reportSummary.length < 5) {
+      return NextResponse.json(
+        { error: "Bắt buộc nhập lý do yêu cầu chỉnh sửa khi trả về bước trước." },
+        { status: 400 }
+      );
+    }
+    const prevStep = Math.max(1, ticket.currentStep - 1);
+    const updated = await db.transaction(async (tx) => {
+      const [u] = await tx
+        .update(appTickets)
+        .set({
+          currentStep: prevStep,
+          status: STEP_STATUS[prevStep] ?? "PROPOSED",
+          updatedBy: auth.user.id,
+          updatedAt: new Date(),
+          version: sql`${appTickets.version} + 1`,
+        })
+        .where(and(eq(appTickets.id, id), eq(appTickets.version, data.version)))
+        .returning();
+      if (!u) return null;
+
+      await tx
+        .update(appTicketSteps)
+        .set({
+          status: "PENDING",
+          reviewDecision: "REVISION_REQUIRED",
+          reviewedBy: auth.user.id,
+          reviewedAt: new Date(),
+          summary: `[Yêu cầu chỉnh sửa] ${data.reportSummary}`,
+        })
+        .where(
+          and(eq(appTicketSteps.ticketId, id), eq(appTicketSteps.stepNo, ticket.currentStep))
+        );
+
+      await writeAuditLog(tx, {
+        actorId: auth.user.id,
+        action: "APP_GATE_REJECT_REVISION",
+        entityType: "APP_TICKET",
+        entityId: id,
+        reason: data.reportSummary ?? undefined,
+        afterJson: { rolledBackToStep: prevStep },
+      });
+      return u;
+    });
+
+    if (!updated) {
+      return NextResponse.json({ error: "Phiếu vừa bị cập nhật (409 Conflict)." }, { status: 409 });
+    }
+    return NextResponse.json({ item: updated });
+  }
+
   if (ticket.currentStep >= 6) {
     return NextResponse.json({ error: "Phiếu đã hoàn tất 6/6 bước." }, { status: 400 });
   }
@@ -67,33 +132,81 @@ export async function POST(
     );
   }
 
-  const [updated] = await db
-    .update(appTickets)
-    .set({
-      currentStep: nextStep,
-      status: STEP_STATUS[nextStep] ?? "IN_PROGRESS",
-      assignedAppId: nextStep === 2 ? auth.user.id : ticket.assignedAppId,
-      planApprovedBy: nextStep === 3 ? auth.user.id : ticket.planApprovedBy,
-      planApprovedAt: nextStep === 3 ? new Date() : ticket.planApprovedAt,
-      reportSummary: parsed.data.reportSummary ?? ticket.reportSummary,
-      updatedBy: auth.user.id,
-      updatedAt: new Date(),
-      version: sql`${appTickets.version} + 1`,
-    })
-    .where(and(eq(appTickets.id, id), eq(appTickets.version, parsed.data.version)))
-    .returning();
+  const [stepRow] = await db
+    .select()
+    .from(appTicketSteps)
+    .where(and(eq(appTicketSteps.ticketId, id), eq(appTicketSteps.stepNo, nextStep)))
+    .limit(1);
+
+  if (STEPS_REQUIRING_EVIDENCE_FILE.has(nextStep) && stepRow) {
+    const files = await db
+      .select({ id: fileAttachments.id })
+      .from(fileAttachments)
+      .where(
+        and(
+          eq(fileAttachments.entityType, "APP_TICKET_STEP"),
+          eq(fileAttachments.entityId, stepRow.id)
+        )
+      )
+      .limit(1);
+
+    if (files.length === 0) {
+      return NextResponse.json(
+        {
+          error: `Stage-Gate Block: Bước ${nextStep} (${stepRow.stepName}) BẮT BUỘC phải tải lên tối thiểu 1 file bằng chứng/biên bản trước khi chuyển bước.`,
+          code: "APP_EVIDENCE_FILE_REQUIRED",
+        },
+        { status: 400 }
+      );
+    }
+  }
+
+  const updated = await db.transaction(async (tx) => {
+    const [u] = await tx
+      .update(appTickets)
+      .set({
+        currentStep: nextStep,
+        status: STEP_STATUS[nextStep] ?? "IN_PROGRESS",
+        assignedAppId: nextStep === 2 ? auth.user.id : ticket.assignedAppId,
+        planApprovedBy: nextStep === 3 ? auth.user.id : ticket.planApprovedBy,
+        planApprovedAt: nextStep === 3 ? new Date() : ticket.planApprovedAt,
+        reportSummary: data.reportSummary ?? ticket.reportSummary,
+        updatedBy: auth.user.id,
+        updatedAt: new Date(),
+        version: sql`${appTickets.version} + 1`,
+      })
+      .where(and(eq(appTickets.id, id), eq(appTickets.version, data.version)))
+      .returning();
+
+    if (!u) return null;
+
+    await tx
+      .update(appTicketSteps)
+      .set({
+        status: "COMPLETED",
+        reviewDecision: "APPROVED",
+        reviewedBy: nextStep === 3 ? auth.user.id : undefined,
+        reviewedAt: nextStep === 3 ? new Date() : undefined,
+        completedBy: auth.user.id,
+        completedAt: new Date(),
+        stepPayloadJson: data.stepPayload ? JSON.stringify(data.stepPayload) : undefined,
+        summary: data.reportSummary ?? `Hoàn tất Bước ${nextStep}`,
+      })
+      .where(and(eq(appTicketSteps.ticketId, id), eq(appTicketSteps.stepNo, nextStep)));
+
+    await writeAuditLog(tx, {
+      actorId: auth.user.id,
+      action: "APP_TICKET_ADVANCE",
+      entityType: "APP_TICKET",
+      entityId: id,
+      afterJson: { currentStep: u.currentStep, status: u.status },
+    });
+    return u;
+  });
 
   if (!updated) {
     return NextResponse.json({ error: "Phiếu vừa bị cập nhật (409 Conflict)." }, { status: 409 });
   }
-
-  await writeAuditLog(db, {
-    actorId: auth.user.id,
-    action: "APP_TICKET_ADVANCE",
-    entityType: "APP_TICKET",
-    entityId: id,
-    afterJson: { currentStep: updated.currentStep, status: updated.status },
-  });
 
   return NextResponse.json({ item: updated });
 }

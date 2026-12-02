@@ -6,6 +6,7 @@ import { RefreshCw, CheckCircle2, AlertTriangle, ShieldCheck, Printer, Award, Ta
 interface LsxOption {
   id: string;
   code: string;
+  productId: string;
   sku: string;
   productName: string;
   autoLotCode: string;
@@ -43,6 +44,15 @@ interface RmaRow {
   decision: string;
 }
 
+interface MeasurementRow {
+  id?: string;
+  stageGroup: string;
+  parameterName: string;
+  specDisplay: string;
+  measuredValue: string;
+  result: string;
+}
+
 interface CertRow {
   id: string;
   code: string;
@@ -60,6 +70,32 @@ interface CertRow {
   standardApplied: string;
   issuedByName: string;
   issuedAt: string;
+  measurements?: MeasurementRow[];
+}
+
+interface ProtocolParam {
+  id: string;
+  seqNo: number;
+  stageGroup: string;
+  parameterName: string;
+  testMethod: string;
+  evalType: string;
+  minValue: string | null;
+  maxValue: string | null;
+  unit: string | null;
+  isCritical: boolean;
+}
+
+interface ProtocolRow {
+  id: string;
+  productId: string;
+  sku: string;
+  productName: string;
+  protocolCode: string;
+  protocolVersion: string;
+  title: string;
+  standardRef: string;
+  parameters: ProtocolParam[];
 }
 
 interface SoOption {
@@ -75,7 +111,7 @@ interface LocationOption {
 }
 
 export function QcModule() {
-  const [subTab, setSubTab] = useState<"fg" | "rma" | "certs">("fg");
+  const [subTab, setSubTab] = useState<"fg" | "protocols" | "rma" | "certs">("fg");
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -87,6 +123,8 @@ export function QcModule() {
   const [rmaOrders, setRmaOrders] = useState<SoOption[]>([]);
   const [locations, setLocations] = useState<LocationOption[]>([]);
   const [certs, setCerts] = useState<CertRow[]>([]);
+  const [protocols, setProtocols] = useState<ProtocolRow[]>([]);
+  const [measInputs, setMeasInputs] = useState<Record<string, string>>({});
 
   const [selLsxId, setSelLsxId] = useState("");
   const [inspQty, setInspQty] = useState("5");
@@ -112,21 +150,23 @@ export function QcModule() {
     setLoading(true);
     setError(null);
     try {
-      const [lsxRes, qcRes, rmaRes, soRes, locRes, certRes] = await Promise.all([
+      const [lsxRes, qcRes, rmaRes, soRes, locRes, certRes, protoRes] = await Promise.all([
         fetch("/api/production/orders?pageSize=50"),
         fetch("/api/qc/inspections?pageSize=30"),
         fetch("/api/qc/rma"),
         fetch("/api/sales/orders?orderType=RETURN_RMA&pageSize=50"),
         fetch("/api/catalog/locations"),
         fetch("/api/qc/certificates"),
+        fetch("/api/qc/protocols"),
       ]);
-      const [lsxData, qcData, rmaData, soData, locData, certData] = await Promise.all([
+      const [lsxData, qcData, rmaData, soData, locData, certData, protoData] = await Promise.all([
         lsxRes.json(),
         qcRes.json(),
         rmaRes.json(),
         soRes.json(),
         locRes.json(),
         certRes.json(),
+        protoRes.json(),
       ]);
       const eligibleLsx = ((lsxData.items ?? []) as LsxOption[]).filter((x) =>
         ["ASSEMBLED", "IN_QC", "PARTIAL_STOCKED"].includes(x.stageStatus)
@@ -138,6 +178,7 @@ export function QcModule() {
       setRmaOrders(soData.items ?? []);
       setLocations(locData.locations ?? []);
       setCerts(certData.items ?? []);
+      setProtocols(protoData.items ?? []);
 
       if (eligibleLsx[0]) setSelLsxId((prev) => prev || eligibleLsx[0]!.id);
       if (passedQc[0]) setCertQcId((prev) => prev || passedQc[0]!.id);
@@ -192,7 +233,8 @@ export function QcModule() {
         <div className="flex flex-wrap gap-1.5">
           {(
             [
-              ["fg", "QC Thành phẩm & Bàn giao PN (CB19/CB20)"],
+              ["fg", "QC Thành phẩm theo Protocol & Bàn giao PN"],
+              ["protocols", "Bộ Tiêu chuẩn Kiểm định từng Thiết bị"],
               ["rma", "QC Hàng khách trả TRƯỚC khi nhập kho (RMA)"],
               ["certs", "Tem nhãn Thiết bị & Chứng chỉ CO / CQ"],
             ] as const
@@ -235,12 +277,20 @@ export function QcModule() {
         </div>
       )}
 
-      {/* SUB-TAB 1: QC FINISHED GOODS */}
-      {subTab === "fg" && (
+      {/* SUB-TAB 1: QC FINISHED GOODS WITH AUTO-LOADED DEVICE PROTOCOL */}
+      {subTab === "fg" && (() => {
+        const activeLsx = lsxList.find((l) => l.id === selLsxId);
+        const matchedProtocol = activeLsx
+          ? protocols.find((p) => p.productId === activeLsx.productId)
+          : undefined;
+        return (
         <div className="no-print space-y-3">
           <form
             onSubmit={(e) => {
               e.preventDefault();
+              const measurements = (matchedProtocol?.parameters ?? [])
+                .filter((p) => (measInputs[p.id] ?? "").trim() !== "")
+                .map((p) => ({ parameterId: p.id, measuredValue: measInputs[p.id]!.trim() }));
               void apiPost(
                 "/api/qc/inspections",
                 {
@@ -251,24 +301,60 @@ export function QcModule() {
                   inspectedQty: Number(inspQty),
                   passedQty: Number(passQty),
                   failedQty: Number(failQty),
+                  measurements,
                 },
-                "Đã ghi nhận hồ sơ QC (Phần cứng + Phần mềm + Hiệu năng)."
+                "Đã ghi nhận hồ sơ QC & Server tự động chấm Đạt/Lỗi theo tiêu chuẩn thiết bị."
               );
+              setMeasInputs({});
             }}
-            className="grid gap-2 rounded-xl border border-[#dce3d5] bg-white p-3.5 md:grid-cols-6"
+            className="space-y-3 rounded-xl border border-[#dce3d5] bg-white p-3.5"
           >
-            <select value={selLsxId} onChange={(e) => setSelLsxId(e.target.value)} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs md:col-span-2">
-              <option value="">-- Chọn LSX đã hoàn chỉnh --</option>
-              {lsxList.map((l) => (
-                <option key={l.id} value={l.id}>{l.code} — {l.sku} (Lot {l.autoLotCode})</option>
-              ))}
-            </select>
-            <input type="number" min="1" value={inspQty} onChange={(e) => setInspQty(e.target.value)} placeholder="SL kiểm" className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs" />
-            <input type="number" min="0" value={passQty} onChange={(e) => setPassQty(e.target.value)} placeholder="SL Đạt QC" className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs" />
-            <input type="number" min="0" value={failQty} onChange={(e) => setFailQty(e.target.value)} placeholder="SL Lỗi" className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs" />
-            <button type="submit" disabled={submitting || !selLsxId} className="inline-flex items-center justify-center gap-1 rounded-md bg-[#3e5629] px-3 py-1.5 text-xs font-semibold text-white">
-              <ShieldCheck className="h-3.5 w-3.5" /> Lưu QC
-            </button>
+            <div className="grid gap-2 md:grid-cols-6">
+              <select value={selLsxId} onChange={(e) => setSelLsxId(e.target.value)} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs md:col-span-2">
+                <option value="">-- Chọn LSX đã hoàn chỉnh --</option>
+                {lsxList.map((l) => (
+                  <option key={l.id} value={l.id}>{l.code} — {l.sku} (Lot {l.autoLotCode})</option>
+                ))}
+              </select>
+              <input type="number" min="1" value={inspQty} onChange={(e) => setInspQty(e.target.value)} placeholder="SL kiểm" className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs" />
+              <input type="number" min="0" value={passQty} onChange={(e) => setPassQty(e.target.value)} placeholder="SL Đạt QC" className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs" />
+              <input type="number" min="0" value={failQty} onChange={(e) => setFailQty(e.target.value)} placeholder="SL Lỗi" className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs" />
+              <button type="submit" disabled={submitting || !selLsxId} className="inline-flex items-center justify-center gap-1 rounded-md bg-[#3e5629] px-3 py-1.5 text-xs font-semibold text-white">
+                <ShieldCheck className="h-3.5 w-3.5" /> Chấm &amp; Lưu QC
+              </button>
+            </div>
+
+            {matchedProtocol && (
+              <div className="rounded-lg border border-[#dce3d5] bg-[#f8faf6] p-3">
+                <div className="text-xs font-bold text-[#3e5629]">
+                  Tiêu chuẩn áp dụng: {matchedProtocol.protocolCode} ({matchedProtocol.protocolVersion}) — {matchedProtocol.title}
+                </div>
+                <div className="mt-2 grid gap-2 md:grid-cols-2">
+                  {matchedProtocol.parameters.map((p) => (
+                    <div key={p.id} className="flex items-center justify-between gap-2 rounded bg-white px-2.5 py-1.5 text-xs border border-[#eef2ea]">
+                      <div>
+                        <div className="font-semibold">
+                          [{p.stageGroup}] {p.parameterName}
+                          {p.isCritical && <span className="ml-1 text-[10px] text-red-600">*Critical</span>}
+                        </div>
+                        <div className="text-[10px] text-[#526071]">
+                          {p.evalType === "PASS_FAIL"
+                            ? "Chuẩn: PASS"
+                            : `Chuẩn: ${p.minValue ?? ""} – ${p.maxValue ?? ""} ${p.unit ?? ""}`}{" "}
+                          • {p.testMethod}
+                        </div>
+                      </div>
+                      <input
+                        value={measInputs[p.id] ?? ""}
+                        onChange={(e) => setMeasInputs((prev) => ({ ...prev, [p.id]: e.target.value }))}
+                        placeholder={p.evalType === "PASS_FAIL" ? "PASS / FAIL" : `Nhập (${p.unit || "số"})`}
+                        className="w-28 rounded border border-[#dce3d5] px-2 py-1 text-xs font-mono"
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </form>
 
           <div className="overflow-x-auto rounded-xl border border-[#dce3d5] bg-white">
@@ -316,6 +402,61 @@ export function QcModule() {
               </tbody>
             </table>
           </div>
+        </div>
+        );
+      })()}
+
+      {/* SUB-TAB 1B: DEVICE-SPECIFIC QC PROTOCOLS */}
+      {subTab === "protocols" && (
+        <div className="no-print space-y-3">
+          {protocols.length === 0 ? (
+            <div className="rounded-xl border border-[#dce3d5] bg-white p-6 text-center text-xs text-[#526071]">
+              Chưa có Bộ tiêu chuẩn kiểm định nào.
+            </div>
+          ) : (
+            protocols.map((proto) => (
+              <div key={proto.id} className="rounded-xl border border-[#dce3d5] bg-white p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#eef2ea] pb-2">
+                  <div>
+                    <span className="font-mono text-xs font-bold text-[#3e5629]">
+                      {proto.protocolCode} ({proto.protocolVersion})
+                    </span>{" "}
+                    — <span className="text-sm font-semibold">{proto.title}</span>
+                  </div>
+                  <span className="rounded bg-[#f4f7f1] px-2 py-0.5 text-[11px] font-medium text-[#3e5629]">
+                    Model: {proto.sku} • {proto.standardRef}
+                  </span>
+                </div>
+                <table className="mt-2 w-full text-left text-xs">
+                  <thead className="bg-[#f8faf6] text-[#526071]">
+                    <tr>
+                      <th className="px-2 py-1.5">Bước</th>
+                      <th className="px-2 py-1.5">Chỉ tiêu kiểm định</th>
+                      <th className="px-2 py-1.5">Phương pháp / Thiết bị đo</th>
+                      <th className="px-2 py-1.5">Ngưỡng đạt chuẩn</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#eef2ea]">
+                    {proto.parameters.map((p) => (
+                      <tr key={p.id}>
+                        <td className="px-2 py-1.5 font-semibold text-[#3e5629]">{p.stageGroup}</td>
+                        <td className="px-2 py-1.5 font-medium">
+                          {p.parameterName}
+                          {p.isCritical && <span className="ml-1 text-[10px] text-red-600">*Critical</span>}
+                        </td>
+                        <td className="px-2 py-1.5 text-[#526071]">{p.testMethod}</td>
+                        <td className="px-2 py-1.5 font-mono">
+                          {p.evalType === "PASS_FAIL"
+                            ? "PASS"
+                            : `${p.minValue ?? ""} – ${p.maxValue ?? ""} ${p.unit ?? ""}`}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ))
+          )}
         </div>
       )}
 
@@ -598,6 +739,36 @@ export function QcModule() {
                       </tr>
                     </tbody>
                   </table>
+
+                  {printPreview.cert.measurements && printPreview.cert.measurements.length > 0 && (
+                    <div>
+                      <div className="mb-1 font-bold text-[#3e5629]">
+                        Detailed Inspection Measurements / Bảng kết quả đo kiểm chi tiết
+                      </div>
+                      <table className="w-full border border-[#dce3d5] text-[11px]">
+                        <thead className="bg-[#f4f7f1]">
+                          <tr>
+                            <th className="border-r border-[#dce3d5] px-2 py-1 text-left">Stage</th>
+                            <th className="border-r border-[#dce3d5] px-2 py-1 text-left">Parameter / Chỉ tiêu</th>
+                            <th className="border-r border-[#dce3d5] px-2 py-1 text-left">Specification / Tiêu chuẩn</th>
+                            <th className="border-r border-[#dce3d5] px-2 py-1 text-right">Measured / Kết quả</th>
+                            <th className="px-2 py-1 text-center">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#dce3d5]">
+                          {printPreview.cert.measurements.map((m, idx) => (
+                            <tr key={idx}>
+                              <td className="border-r border-[#dce3d5] px-2 py-1">{m.stageGroup}</td>
+                              <td className="border-r border-[#dce3d5] px-2 py-1 font-medium">{m.parameterName}</td>
+                              <td className="border-r border-[#dce3d5] px-2 py-1 font-mono">{m.specDisplay}</td>
+                              <td className="border-r border-[#dce3d5] px-2 py-1 text-right font-mono">{m.measuredValue}</td>
+                              <td className="px-2 py-1 text-center font-bold text-emerald-700">{m.result}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-2 pt-8 text-center text-xs">
                     <div>

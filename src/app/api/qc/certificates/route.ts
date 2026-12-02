@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { desc, eq } from "drizzle-orm";
+import { desc, eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
-import { deviceCertificates, products, qcRecords, users } from "@/db/schema";
+import { deviceCertificates, products, qcRecordMeasurements, qcRecords, users } from "@/db/schema";
 import { requireAuth } from "@/lib/auth/rbac";
 import { nextDocumentCode } from "@/lib/sequence";
 import { writeAuditLog } from "@/lib/audit";
@@ -54,7 +54,25 @@ export async function GET() {
     .orderBy(desc(deviceCertificates.issuedAt))
     .limit(100);
 
-  return NextResponse.json({ items });
+  const qcIds = Array.from(new Set(items.map((i) => i.qcRecordId)));
+  const meas =
+    qcIds.length === 0
+      ? []
+      : await db
+          .select()
+          .from(qcRecordMeasurements)
+          .where(inArray(qcRecordMeasurements.qcRecordId, qcIds));
+
+  const measByQc = new Map<string, typeof meas>();
+  for (const m of meas) {
+    const arr = measByQc.get(m.qcRecordId) ?? [];
+    arr.push(m);
+    measByQc.set(m.qcRecordId, arr);
+  }
+
+  return NextResponse.json({
+    items: items.map((i) => ({ ...i, measurements: measByQc.get(i.qcRecordId) ?? [] })),
+  });
 }
 
 /**

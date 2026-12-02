@@ -6,6 +6,8 @@ import {
   locations,
   partners,
   products,
+  qcProtocolParameters,
+  qcTestProtocols,
   roles,
   userRoles,
   users,
@@ -270,6 +272,102 @@ async function seedQaData() {
         updatedBy: admin.id,
       })
       .onConflictDoNothing();
+  }
+
+  // Seed Device-Specific QC Protocols (ISO 13485 / IEC 61010-1)
+  const seededProducts = await db.select().from(products);
+  const prodBySku = new Map(seededProducts.map((p) => [p.sku, p.id]));
+
+  const protocolDefs = [
+    {
+      sku: "FG-LG-PCR96",
+      protocolCode: "QCP-PCR96-01",
+      title: "Quy trình kiểm định xuất xưởng Máy PCR 96 giếng LG-PCR96",
+      standardRef: "ISO 13485:2016 / IEC 61010-1 / TCCS LG-PCR96",
+      parameters: [
+        { stageGroup: "HARDWARE", parameterName: "Cách điện & Dòng rò (IEC 61010-1)", testMethod: "Máy đo an toàn điện Fluke ESA615 (1500VAC / 60s)", evalType: "PASS_FAIL", minValue: null, maxValue: null, unit: null, isCritical: true },
+        { stageGroup: "HARDWARE", parameterName: "Độ ồn vận hành tối đa", testMethod: "Máy đo độ ồn khoảng cách 1m trong phòng chuẩn", evalType: "NUMERIC_RANGE", minValue: "20", maxValue: "55", unit: "dB", isCritical: false },
+        { stageGroup: "HARDWARE", parameterName: "Nhiệt độ nắp gia nhiệt (Hot-lid)", testMethod: "Cảm biến tiếp xúc bề mặt nắp gia nhiệt", evalType: "NUMERIC_RANGE", minValue: "104.0", maxValue: "106.0", unit: "°C", isCritical: true },
+        { stageGroup: "SOFTWARE", parameterName: "Phiên bản Firmware & Checksum khớp DMR", testMethod: "Kiểm tra màn hình System Info và log boot", evalType: "PASS_FAIL", minValue: null, maxValue: null, unit: null, isCritical: true },
+        { stageGroup: "PERFORMANCE", parameterName: "Sai số độ chính xác nhiệt Block (tại 95°C)", testMethod: "Bộ hiệu chuẩn nhiệt đa kênh MTAS-15 (15 đầu dò)", evalType: "NUMERIC_RANGE", minValue: "0", maxValue: "0.2", unit: "°C", isCritical: true },
+        { stageGroup: "PERFORMANCE", parameterName: "Độ đồng đều nhiệt 96 giếng (Uniformity)", testMethod: "Đo chênh lệch Max-Min trên 15 vị trí đại diện sau 30s", evalType: "NUMERIC_RANGE", minValue: "0", maxValue: "0.3", unit: "°C", isCritical: true },
+      ],
+    },
+    {
+      sku: "DEMO-LG-PCR96",
+      protocolCode: "QCP-PCR96-DEMO",
+      title: "Quy trình kiểm định Máy PCR 96 giếng phiên bản Demo",
+      standardRef: "ISO 13485:2016 / IEC 61010-1",
+      parameters: [
+        { stageGroup: "HARDWARE", parameterName: "An toàn điện & Nối đất bảo vệ", testMethod: "Đo điện trở tiếp địa < 0.1 Ω", evalType: "PASS_FAIL", minValue: null, maxValue: null, unit: null, isCritical: true },
+        { stageGroup: "HARDWARE", parameterName: "Nhiệt độ nắp gia nhiệt (Hot-lid)", testMethod: "Cảm biến nhiệt tiếp xúc", evalType: "NUMERIC_RANGE", minValue: "104.0", maxValue: "106.0", unit: "°C", isCritical: true },
+        { stageGroup: "SOFTWARE", parameterName: "Cài đặt chương trình PCR mẫu & Xuất USB", testMethod: "Chạy thử 5 chu kỳ tiêu chuẩn", evalType: "PASS_FAIL", minValue: null, maxValue: null, unit: null, isCritical: true },
+        { stageGroup: "PERFORMANCE", parameterName: "Sai số nhiệt độ Block tại 60°C & 95°C", testMethod: "Đầu dò chuẩn hiệu chuẩn định kỳ", evalType: "NUMERIC_RANGE", minValue: "0", maxValue: "0.25", unit: "°C", isCritical: true },
+      ],
+    },
+    {
+      sku: "OEM-CENT-15K",
+      protocolCode: "QCP-CENT15K-01",
+      title: "Quy trình kiểm định Máy ly tâm lạnh tốc độ cao 15.000 rpm",
+      standardRef: "IEC 61010-2-020 / ISO 13485:2016",
+      parameters: [
+        { stageGroup: "HARDWARE", parameterName: "Khóa liên động nắp an toàn (Interlock)", testMethod: "Thử mở nắp khi Rotor đang quay > 500 rpm", evalType: "PASS_FAIL", minValue: null, maxValue: null, unit: null, isCritical: true },
+        { stageGroup: "HARDWARE", parameterName: "Độ ồn & Rung động tại 15.000 rpm", testMethod: "Máy đo độ ồn khoảng cách 1m", evalType: "NUMERIC_RANGE", minValue: "20", maxValue: "60", unit: "dB", isCritical: false },
+        { stageGroup: "SOFTWARE", parameterName: "Chuyển đổi RPM / RCF & Hẹn giờ điện tử", testMethod: "Kiểm tra hiển thị LCD và tốc kế quang học", evalType: "PASS_FAIL", minValue: null, maxValue: null, unit: null, isCritical: true },
+        { stageGroup: "PERFORMANCE", parameterName: "Nhiệt độ buồng lạnh (cài đặt 4°C sau 15 phút)", testMethod: "Nhiệt kế chuẩn đặt trong rotor lạnh", evalType: "NUMERIC_RANGE", minValue: "3.0", maxValue: "5.0", unit: "°C", isCritical: true },
+      ],
+    },
+  ];
+
+  for (const pd of protocolDefs) {
+    const productId = prodBySku.get(pd.sku);
+    if (!productId) continue;
+    const [existingProto] = await db
+      .select()
+      .from(qcTestProtocols)
+      .where(eq(qcTestProtocols.protocolCode, pd.protocolCode))
+      .limit(1);
+
+    let protocolId = existingProto?.id;
+    if (!protocolId) {
+      const [createdProto] = await db
+        .insert(qcTestProtocols)
+        .values({
+          productId,
+          protocolCode: pd.protocolCode,
+          protocolVersion: "v1.0",
+          title: pd.title,
+          standardRef: pd.standardRef,
+          isActive: true,
+          createdBy: admin.id,
+        })
+        .returning();
+      if (!createdProto) continue;
+      protocolId = createdProto.id;
+    }
+
+    const existingParams = await db
+      .select()
+      .from(qcProtocolParameters)
+      .where(eq(qcProtocolParameters.protocolId, protocolId));
+    if (existingParams.length > 0) continue;
+
+    for (let i = 0; i < pd.parameters.length; i++) {
+      const param = pd.parameters[i];
+      if (!param) continue;
+      await db.insert(qcProtocolParameters).values({
+        protocolId,
+        stageGroup: param.stageGroup,
+        seqNo: i + 1,
+        parameterName: param.parameterName,
+        testMethod: param.testMethod,
+        evalType: param.evalType,
+        minValue: param.minValue,
+        maxValue: param.maxValue,
+        unit: param.unit,
+        isCritical: param.isCritical,
+      });
+    }
   }
 
   console.log("QA seed completed! All 12 QA role accounts use password: QaTest@2026!");

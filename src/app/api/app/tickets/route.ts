@@ -1,11 +1,101 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
-import { appTickets, partners, products } from "@/db/schema";
+import { appTickets, appTicketSteps, fileAttachments, partners, products } from "@/db/schema";
 import { requireAuth } from "@/lib/auth/rbac";
 import { nextDocumentCode } from "@/lib/sequence";
 import { writeAuditLog } from "@/lib/audit";
+
+export const APP_DEMO_6_STEPS = [
+  {
+    stepNo: 1,
+    stepName: "Đề xuất Demo (Kinh doanh)",
+    ownerRole: "SALES",
+    requiresFile: false,
+    deliverableHint: "Nhu cầu khách hàng, thiết bị đề xuất, kỳ vọng kỹ thuật.",
+  },
+  {
+    stepNo: 2,
+    stepName: "Lập kế hoạch Demo (APP)",
+    ownerRole: "APP",
+    requiresFile: false,
+    deliverableHint: "Lịch triển khai, địa điểm phòng Lab, Serial máy Demo, vật tư chạy thử & hạn thu hồi.",
+  },
+  {
+    stepNo: 3,
+    stepName: "Gate Review: Duyệt kế hoạch (Quản lý)",
+    ownerRole: "MANAGER",
+    requiresFile: false,
+    deliverableHint: "Quản lý / BGĐ phê duyệt kế hoạch Demo hoặc trả về B2 yêu cầu chỉnh sửa.",
+  },
+  {
+    stepNo: 4,
+    stepName: "Tiến hành Demo tại hiện trường (APP)",
+    ownerRole: "APP",
+    requiresFile: true,
+    deliverableHint: "BẮT BUỘC tải lên Biên bản giao máy Demo / Ảnh kết quả chạy mẫu có xác nhận KH.",
+  },
+  {
+    stepNo: 5,
+    stepName: "Báo cáo sau Demo & Thu hồi máy (APP)",
+    ownerRole: "APP",
+    requiresFile: true,
+    deliverableHint: "BẮT BUỘC tải lên Báo cáo đánh giá sau Demo & xác nhận tình trạng thu hồi thiết bị.",
+  },
+  {
+    stepNo: 6,
+    stepName: "Chăm sóc Khách hàng & Chốt bước tiếp (KD)",
+    ownerRole: "SALES",
+    requiresFile: false,
+    deliverableHint: "Ghi nhận phản hồi KH và hành động tiếp theo (lên Báo giá QT / theo dõi thêm).",
+  },
+] as const;
+
+export const APP_INCIDENT_6_STEPS = [
+  {
+    stepNo: 1,
+    stepName: "Tiếp nhận yêu cầu sự cố (Kinh doanh)",
+    ownerRole: "SALES",
+    requiresFile: false,
+    deliverableHint: "Mô tả hiện tượng lỗi, Số Serial thiết bị, mức độ ảnh hưởng phòng Lab.",
+  },
+  {
+    stepNo: 2,
+    stepName: "Lập kế hoạch xử lý & Chẩn đoán (APP)",
+    ownerRole: "APP",
+    requiresFile: false,
+    deliverableHint: "Chẩn đoán sơ bộ, lịch hiện trường, linh kiện dự phòng mang theo.",
+  },
+  {
+    stepNo: 3,
+    stepName: "Gate Review: Duyệt kế hoạch xử lý (Quản lý)",
+    ownerRole: "MANAGER",
+    requiresFile: false,
+    deliverableHint: "Quản lý / BGĐ phê duyệt phương án & chi phí hoặc trả về B2 chỉnh sửa.",
+  },
+  {
+    stepNo: 4,
+    stepName: "Tiến hành xử lý tại hiện trường (APP)",
+    ownerRole: "APP",
+    requiresFile: true,
+    deliverableHint: "BẮT BUỘC tải lên Biên bản hiện trường / Nghiệm thu khắc phục có chữ ký KH.",
+  },
+  {
+    stepNo: 5,
+    stepName: "Báo cáo Nguyên nhân gốc & Kết quả (APP)",
+    ownerRole: "APP",
+    requiresFile: true,
+    deliverableHint: "BẮT BUỘC tải lên Báo cáo Root Cause & khuyến nghị phòng ngừa tái diễn.",
+  },
+  {
+    stepNo: 6,
+    stepName: "Chăm sóc Khách hàng sau xử lý (KD)",
+    ownerRole: "SALES",
+    requiresFile: false,
+    deliverableHint: "Xác nhận mức độ hài lòng của KH sau khi thiết bị vận hành ổn định.",
+  },
+] as const;
 
 const createTicketSchema = z.object({
   ticketType: z.enum(["DEMO_6_STEPS", "INCIDENT_6_STEPS", "INSTALLATION_TRAINING"]),
@@ -24,7 +114,7 @@ export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const ticketType = (searchParams.get("ticketType") ?? "").trim();
 
-  const items = await db
+  const tickets = await db
     .select({
       id: appTickets.id,
       code: appTickets.code,
@@ -49,7 +139,82 @@ export async function GET(req: NextRequest) {
     .orderBy(desc(appTickets.createdAt))
     .limit(100);
 
-  return NextResponse.json({ items });
+  const ticketIds = tickets.map((t) => t.id);
+  let steps =
+    ticketIds.length === 0
+      ? []
+      : await db
+          .select()
+          .from(appTicketSteps)
+          .where(inArray(appTicketSteps.ticketId, ticketIds))
+          .orderBy(asc(appTicketSteps.stepNo));
+
+  // Lazily ensure legacy tickets (created before Phase 9) have their 6 step rows
+  const existingTicketIds = new Set(steps.map((s) => s.ticketId));
+  const missingTickets = tickets.filter((t) => !existingTicketIds.has(t.id));
+  if (missingTickets.length > 0) {
+    for (const t of missingTickets) {
+      const defs = t.ticketType === "DEMO_6_STEPS" ? APP_DEMO_6_STEPS : APP_INCIDENT_6_STEPS;
+      await db
+        .insert(appTicketSteps)
+        .values(
+          defs.map((d) => ({
+            ticketId: t.id,
+            stepNo: d.stepNo,
+            stepName: d.stepName,
+            ownerRole: d.ownerRole,
+            status: d.stepNo <= t.currentStep ? "COMPLETED" : "PENDING",
+            reviewDecision: d.stepNo <= t.currentStep ? "APPROVED" : "PENDING",
+            summary: d.stepNo === 1 ? t.reportSummary : null,
+          }))
+        )
+        .onConflictDoNothing();
+    }
+    steps = await db
+      .select()
+      .from(appTicketSteps)
+      .where(inArray(appTicketSteps.ticketId, ticketIds))
+      .orderBy(asc(appTicketSteps.stepNo));
+  }
+
+  const stepIds = steps.map((s) => s.id);
+  const files =
+    stepIds.length === 0
+      ? []
+      : await db
+          .select({
+            id: fileAttachments.id,
+            entityId: fileAttachments.entityId,
+            originalName: fileAttachments.originalName,
+            sizeBytes: fileAttachments.sizeBytes,
+          })
+          .from(fileAttachments)
+          .where(
+            and(
+              eq(fileAttachments.entityType, "APP_TICKET_STEP"),
+              inArray(fileAttachments.entityId, stepIds)
+            )
+          );
+
+  const filesByStep = new Map<string, typeof files>();
+  for (const f of files) {
+    const arr = filesByStep.get(f.entityId) ?? [];
+    arr.push(f);
+    filesByStep.set(f.entityId, arr);
+  }
+
+  const stepsByTicket = new Map<string, Array<(typeof steps)[number] & { files: typeof files }>>();
+  for (const s of steps) {
+    const arr = stepsByTicket.get(s.ticketId) ?? [];
+    arr.push({ ...s, files: filesByStep.get(s.id) ?? [] });
+    stepsByTicket.set(s.ticketId, arr);
+  }
+
+  return NextResponse.json({
+    items: tickets.map((t) => ({ ...t, steps: stepsByTicket.get(t.id) ?? [] })),
+    demoStepDefinitions: APP_DEMO_6_STEPS,
+    incidentStepDefinitions: APP_INCIDENT_6_STEPS,
+  });
 }
 
 export async function POST(req: NextRequest) {
@@ -72,6 +237,8 @@ export async function POST(req: NextRequest) {
   }
 
   const data = parsed.data;
+  const defs = data.ticketType === "DEMO_6_STEPS" ? APP_DEMO_6_STEPS : APP_INCIDENT_6_STEPS;
+
   const created = await db.transaction(async (tx) => {
     const code = await nextDocumentCode(tx, "APP");
     const [ticket] = await tx
@@ -93,6 +260,20 @@ export async function POST(req: NextRequest) {
       .returning();
 
     if (!ticket) throw new Error("Failed to create APP ticket");
+
+    await tx.insert(appTicketSteps).values(
+      defs.map((d) => ({
+        ticketId: ticket.id,
+        stepNo: d.stepNo,
+        stepName: d.stepName,
+        ownerRole: d.ownerRole,
+        status: d.stepNo === 1 ? "COMPLETED" : "PENDING",
+        reviewDecision: d.stepNo === 1 ? "APPROVED" : "PENDING",
+        completedBy: d.stepNo === 1 ? auth.user.id : null,
+        completedAt: d.stepNo === 1 ? new Date() : null,
+        summary: d.stepNo === 1 ? (data.reportSummary ?? "Khởi tạo đề xuất") : null,
+      }))
+    );
 
     await writeAuditLog(tx, {
       actorId: auth.user.id,
