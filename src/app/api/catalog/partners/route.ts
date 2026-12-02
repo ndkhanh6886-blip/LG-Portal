@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { and, asc, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { partnerContacts, partners } from "@/db/schema";
+import { partnerContacts, partners, products, supplierProducts } from "@/db/schema";
 import { requireAuth } from "@/lib/auth/rbac";
 import { normalizeCode, removeVietnameseTones } from "@/lib/text";
 import { writeAuditLog } from "@/lib/audit";
@@ -72,14 +72,34 @@ export async function GET(req: NextRequest) {
     .offset((page - 1) * pageSize);
 
   const ids = rows.map((r) => r.id);
-  const contactRows =
+  const [contactRows, suppliedRows] =
     ids.length === 0
-      ? []
-      : await db
-          .select()
-          .from(partnerContacts)
-          .where(inArray(partnerContacts.partnerId, ids))
-          .orderBy(desc(partnerContacts.isPrimary), asc(partnerContacts.createdAt));
+      ? [[], []]
+      : await Promise.all([
+          db
+            .select()
+            .from(partnerContacts)
+            .where(inArray(partnerContacts.partnerId, ids))
+            .orderBy(desc(partnerContacts.isPrimary), asc(partnerContacts.createdAt)),
+          db
+            .select({
+              id: supplierProducts.id,
+              supplierId: supplierProducts.supplierId,
+              productId: supplierProducts.productId,
+              sku: products.sku,
+              productName: products.name,
+              unit: products.unit,
+              supplyMode: supplierProducts.supplyMode,
+              unitPrice: supplierProducts.unitPrice,
+              leadTimeDays: supplierProducts.leadTimeDays,
+              moq: supplierProducts.moq,
+              notes: supplierProducts.notes,
+            })
+            .from(supplierProducts)
+            .innerJoin(products, eq(supplierProducts.productId, products.id))
+            .where(inArray(supplierProducts.supplierId, ids))
+            .orderBy(asc(products.sku)),
+        ]);
 
   const contactsByPartner = new Map<string, typeof contactRows>();
   for (const c of contactRows) {
@@ -88,10 +108,18 @@ export async function GET(req: NextRequest) {
     contactsByPartner.set(c.partnerId, arr);
   }
 
+  const suppliedByPartner = new Map<string, typeof suppliedRows>();
+  for (const s of suppliedRows) {
+    const arr = suppliedByPartner.get(s.supplierId) ?? [];
+    arr.push(s);
+    suppliedByPartner.set(s.supplierId, arr);
+  }
+
   return NextResponse.json({
     items: rows.map((r) => ({
       ...r,
       contacts: contactsByPartner.get(r.id) ?? [],
+      suppliedItems: suppliedByPartner.get(r.id) ?? [],
     })),
     pagination: {
       page,

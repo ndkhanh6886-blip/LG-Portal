@@ -105,6 +105,33 @@ export const partnerContacts = pgTable(
 );
 
 /**
+ * Approved materials / OEM goods / subcontracting items mapped to each Supplier (NCC).
+ */
+export const supplierProducts = pgTable(
+  "supplier_products",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    supplierId: uuid("supplier_id")
+      .notNull()
+      .references(() => partners.id, { onDelete: "cascade" }),
+    productId: uuid("product_id")
+      .notNull()
+      .references(() => products.id, { onDelete: "restrict" }),
+    /** SUPPLY_NVL | SUBCONTRACT */
+    supplyMode: varchar("supply_mode", { length: 24 }).notNull().default("SUPPLY_NVL"),
+    unitPrice: numeric("unit_price", { precision: 18, scale: 2 }).notNull().default("0"),
+    leadTimeDays: integer("lead_time_days").notNull().default(7),
+    moq: numeric("moq", { precision: 18, scale: 4 }).notNull().default("1"),
+    notes: text("notes"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("supplier_products_uq").on(t.supplierId, t.productId, t.supplyMode),
+    index("supplier_products_supplier_idx").on(t.supplierId),
+  ]
+);
+
+/**
  * Central Warehouse Stock Balances (Sổ tồn Kho tập trung).
  * Enforces non-negative stock at the database level (CHECK >= 0).
  */
