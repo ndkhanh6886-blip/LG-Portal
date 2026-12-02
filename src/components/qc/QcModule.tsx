@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import { RefreshCw, CheckCircle2, AlertTriangle, ShieldCheck, Printer, Award, Tag } from "lucide-react";
+import { Iso13485QmsPanel, type Iso13485Mode } from "./Iso13485QmsPanel";
 
 interface LsxOption {
   id: string;
@@ -111,7 +112,9 @@ interface LocationOption {
 }
 
 export function QcModule() {
-  const [subTab, setSubTab] = useState<"fg" | "protocols" | "rma" | "certs">("fg");
+  const [subTab, setSubTab] = useState<
+    "fg" | "protocols" | "rma" | "certs" | Iso13485Mode
+  >("fg");
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -233,10 +236,15 @@ export function QcModule() {
         <div className="flex flex-wrap gap-1.5">
           {(
             [
-              ["fg", "QC Thành phẩm theo Protocol & Bàn giao PN"],
-              ["protocols", "Bộ Tiêu chuẩn Kiểm định từng Thiết bị"],
-              ["rma", "QC Hàng khách trả TRƯỚC khi nhập kho (RMA)"],
-              ["certs", "Tem nhãn Thiết bị & Chứng chỉ CO / CQ"],
+              ["fg", "QC Thành phẩm (FQC)"],
+              ["iqc", "IQC Đầu vào (7.4.3)"],
+              ["protocols", "Tiêu chuẩn Kiểm định"],
+              ["calibration", "Hiệu chuẩn Đo lường (7.6)"],
+              ["ncr_capa", "NCR / CAPA (8.3 & 8.5)"],
+              ["rma", "QC Hàng trả (RMA)"],
+              ["certs", "Tem nhãn & CO/CQ/COA"],
+              ["qms_docs", "Tài liệu QMS (4.2.4)"],
+              ["traceability", "Truy xuất Lot/Serial (7.5.9)"],
             ] as const
           ).map(([k, label]) => (
             <button
@@ -789,6 +797,12 @@ export function QcModule() {
           )}
         </div>
       )}
+      {/* ISO 13485 QMS SUB-TABS (IQC, CALIBRATION, NCR/CAPA, QMS DOCS, TRACEABILITY) */}
+      {(subTab === "iqc" ||
+        subTab === "calibration" ||
+        subTab === "ncr_capa" ||
+        subTab === "qms_docs" ||
+        subTab === "traceability") && <Iso13485QmsPanel mode={subTab} />}
     </div>
   );
 }

@@ -71,6 +71,13 @@
       "when": 1796212222198,
       "tag": "0009_quiet_the_initiative",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1796212687158,
+      "tag": "0010_optimal_zaladane",
+      "breakpoints": true
     }
   ]
 }
