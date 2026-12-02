@@ -43,11 +43,24 @@ export async function POST(req: NextRequest) {
   }
 
   const normalizedUsername = parsed.data.username.toLowerCase();
-  const [userRow] = await db
-    .select()
-    .from(users)
-    .where(sql`LOWER(TRIM(${users.username})) = ${normalizedUsername}`)
-    .limit(1);
+  let userRow;
+  try {
+    const rows = await db
+      .select()
+      .from(users)
+      .where(sql`LOWER(TRIM(${users.username})) = ${normalizedUsername}`)
+      .limit(1);
+    userRow = rows[0];
+  } catch (err) {
+    console.error("[auth/login] Database error:", err);
+    return NextResponse.json(
+      {
+        error:
+          "Không thể kết nối CSDL PostgreSQL hoặc chưa chạy db:migrate. Vui lòng kiểm tra .env.local và dịch vụ PostgreSQL.",
+      },
+      { status: 503 }
+    );
+  }
 
   if (!userRow || !userRow.isActive) {
     return NextResponse.json(

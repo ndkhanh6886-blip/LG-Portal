@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   Briefcase,
@@ -15,7 +15,10 @@ import {
   Bell,
   LogOut,
   Building2,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from "lucide-react";
+import { WarehouseModule } from "@/components/warehouse/WarehouseModule";
 
 export interface NavUserSummary {
   id: string;
@@ -107,6 +110,29 @@ export function AppShell({ user }: { user: NavUserSummary }) {
   );
   const [activeKey, setActiveKey] = useState<string>(visibleTabs[0]?.key ?? "warehouse");
   const [loggingOut, setLoggingOut] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
+
+  useEffect(() => {
+    try {
+      if (localStorage.getItem("lg_sidebar_collapsed") === "1") {
+        setCollapsed(true);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  function toggleCollapsed() {
+    setCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("lg_sidebar_collapsed", next ? "1" : "0");
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }
 
   const activeTab = visibleTabs.find((t) => t.key === activeKey) ?? visibleTabs[0];
 
@@ -124,18 +150,41 @@ export function AppShell({ user }: { user: NavUserSummary }) {
 
   return (
     <div className="flex min-h-screen bg-[#f8faf6] text-[#121826]">
-      {/* Dark Olive Sidebar */}
-      <aside className="no-print flex w-64 flex-col bg-[#2b3c1c] text-white">
-        <div className="flex items-center justify-center border-b border-white/10 px-4 py-5">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src="/brand/logo-white.png"
-            alt="Loc Giang Science"
-            className="h-11 w-auto object-contain"
-          />
+      {/* Compact Collapsible Olive Sidebar */}
+      <aside
+        className={`no-print flex shrink-0 flex-col bg-[#384e25] text-white transition-all duration-150 ${
+          collapsed ? "w-14" : "w-48"
+        }`}
+      >
+        <div
+          className={`flex items-center border-b border-white/10 ${
+            collapsed ? "justify-center px-1.5 py-2.5" : "justify-between px-2.5 py-2.5"
+          }`}
+        >
+          {!collapsed && (
+            /* eslint-disable-next-line @next/next/no-img-element */
+            <img
+              src="/brand/logo-white.png"
+              alt="Loc Giang Science"
+              className="h-8 w-auto object-contain"
+            />
+          )}
+          <button
+            type="button"
+            onClick={toggleCollapsed}
+            title={collapsed ? "Mở rộng menu" : "Thu gọn menu"}
+            aria-label={collapsed ? "Mở rộng menu" : "Thu gọn menu"}
+            className="rounded-md p-1.5 text-white/80 hover:bg-white/10 hover:text-white"
+          >
+            {collapsed ? (
+              <PanelLeftOpen className="h-4 w-4" />
+            ) : (
+              <PanelLeftClose className="h-4 w-4" />
+            )}
+          </button>
         </div>
 
-        <nav className="flex-1 space-y-1 overflow-y-auto px-3 py-4">
+        <nav className="flex-1 space-y-0.5 overflow-y-auto px-1.5 py-2">
           {visibleTabs.map((tab) => {
             const Icon = tab.icon;
             const active = tab.key === activeKey;
@@ -143,34 +192,43 @@ export function AppShell({ user }: { user: NavUserSummary }) {
               <button
                 key={tab.key}
                 type="button"
+                title={tab.label}
                 onClick={() => setActiveKey(tab.key)}
-                className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm font-medium transition ${
+                className={`flex w-full items-center rounded-md text-left text-[13px] font-medium transition ${
+                  collapsed ? "justify-center px-1.5 py-2" : "gap-2 px-2.5 py-1.5"
+                } ${
                   active
-                    ? "bg-white text-[#2b3c1c] shadow-sm"
+                    ? "bg-white text-[#2b3c1c] shadow-xs"
                     : "text-white/85 hover:bg-white/10 hover:text-white"
                 }`}
               >
                 <Icon className="h-4 w-4 shrink-0" />
-                <span>{tab.label}</span>
+                {!collapsed && <span className="truncate">{tab.label}</span>}
               </button>
             );
           })}
         </nav>
 
-        <div className="border-t border-white/10 p-4 text-xs text-white/80">
-          <div className="font-semibold text-white">{user.fullName}</div>
-          <div className="mt-0.5 truncate">
-            {user.roles.map((r) => `${r.roleName} (${r.departmentName})`).join(" • ") ||
-              user.username}
-          </div>
+        <div className="border-t border-white/10 p-2 text-[11px] text-white/80">
+          {!collapsed && (
+            <div className="mb-2 px-1">
+              <div className="truncate font-semibold text-white">{user.fullName}</div>
+              <div className="truncate text-[10px] text-white/70">
+                {user.roles.map((r) => r.roleName).join(" • ") || user.username}
+              </div>
+            </div>
+          )}
           <button
             type="button"
             disabled={loggingOut}
             onClick={handleLogout}
-            className="mt-3 flex w-full items-center justify-center gap-2 rounded-lg border border-white/20 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/10 disabled:opacity-50"
+            title="Đăng xuất"
+            className={`flex w-full items-center justify-center rounded-md border border-white/20 py-1.5 text-xs font-medium text-white hover:bg-white/10 disabled:opacity-50 ${
+              collapsed ? "px-1" : "gap-1.5 px-2"
+            }`}
           >
-            <LogOut className="h-3.5 w-3.5" />
-            {loggingOut ? "Đang đăng xuất..." : "Đăng xuất"}
+            <LogOut className="h-3.5 w-3.5 shrink-0" />
+            {!collapsed && <span>{loggingOut ? "Đang thoát..." : "Đăng xuất"}</span>}
           </button>
         </div>
       </aside>
@@ -202,46 +260,20 @@ export function AppShell({ user }: { user: NavUserSummary }) {
           </div>
         </header>
 
-        <main className="flex-1 p-6">
-          <div className="rounded-xl border border-[#dce3d5] bg-white p-6 shadow-xs">
-            <div className="inline-flex rounded-full bg-[#f4f7f1] px-3 py-1 text-xs font-semibold text-[#3e5629]">
-              Phase 1 Foundation Ready
+        <main className="flex-1 p-5">
+          {activeTab?.key === "warehouse" ? (
+            <WarehouseModule />
+          ) : (
+            <div className="rounded-xl border border-[#dce3d5] bg-white p-6 shadow-xs">
+              <div className="inline-flex rounded-full bg-[#f4f7f1] px-3 py-1 text-xs font-semibold text-[#3e5629]">
+                Phase 1–2 Active • Sẵn sàng mở rộng
+              </div>
+              <h2 className="mt-3 text-xl font-bold text-[#121826]">
+                Phân hệ: {activeTab?.label ?? "Tổng quan"}
+              </h2>
+              <p className="mt-2 text-sm text-[#526071]">{activeTab?.phaseNote}</p>
             </div>
-            <h2 className="mt-3 text-xl font-bold text-[#121826]">
-              Phân hệ: {activeTab?.label ?? "Tổng quan"}
-            </h2>
-            <p className="mt-2 text-sm text-[#526071]">{activeTab?.phaseNote}</p>
-
-            <div className="mt-6 grid gap-4 md:grid-cols-3">
-              <div className="rounded-lg border border-[#dce3d5] bg-[#f8faf6] p-4">
-                <div className="text-xs font-semibold uppercase text-[#3e5629]">
-                  CSDL &amp; Toàn vẹn
-                </div>
-                <p className="mt-1 text-xs text-[#526071]">
-                  42 bảng PostgreSQL 3NF, Sổ cái tồn kho kép (Kho tập trung vs NVL bộ phận), khóa
-                  version chống ghi đè 409, sinh mã nguyên tử.
-                </p>
-              </div>
-              <div className="rounded-lg border border-[#dce3d5] bg-[#f8faf6] p-4">
-                <div className="text-xs font-semibold uppercase text-[#3e5629]">
-                  Bảo mật Zero-Trust
-                </div>
-                <p className="mt-1 text-xs text-[#526071]">
-                  Phân quyền RBAC/ABAC kiêm nhiệm tại Server, Session HttpOnly, Upload file tên
-                  ngẫu nhiên ngoài webroot, Audit Log bất biến.
-                </p>
-              </div>
-              <div className="rounded-lg border border-[#dce3d5] bg-[#f8faf6] p-4">
-                <div className="text-xs font-semibold uppercase text-[#3e5629]">
-                  Quy tắc Lộc Giang
-                </div>
-                <p className="mt-1 text-xs text-[#526071]">
-                  Quản lý duyệt PR &amp; LSX • Kho không sửa PG sau phát hành • QC đánh giá hàng
-                  khách trả TRƯỚC khi nhập cộng dồn kho.
-                </p>
-              </div>
-            </div>
-          </div>
+          )}
         </main>
       </div>
     </div>
