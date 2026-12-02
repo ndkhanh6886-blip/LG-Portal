@@ -25,7 +25,8 @@ export type DocumentPrefix =
   | "IQC"
   | "NCR"
   | "CAL"
-  | "DOC";
+  | "DOC"
+  | "MNT";
 
 /**
  * Formats current period YYMM in Asia/Ho_Chi_Minh (UTC+7).

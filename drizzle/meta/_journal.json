@@ -92,6 +92,13 @@
       "when": 1796218676574,
       "tag": "0012_monthly_stocktake_alerts",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1796220585680,
+      "tag": "0013_small_true_believers",
+      "breakpoints": true
     }
   ]
 }

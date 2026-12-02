@@ -19,6 +19,7 @@ import {
   PanelLeftOpen,
   KeyRound,
   Settings,
+  Cog,
 } from "lucide-react";
 import { WarehouseModule } from "@/components/warehouse/WarehouseModule";
 import { SalesModule } from "@/components/sales/SalesModule";
@@ -29,6 +30,7 @@ import { QcModule } from "@/components/qc/QcModule";
 import { AccountingModule } from "@/components/accounting/AccountingModule";
 import { LegalModule } from "@/components/legal/LegalModule";
 import { ApplicationModule } from "@/components/app/ApplicationModule";
+import { EquipmentMaintenanceModule } from "@/components/equipment/EquipmentMaintenanceModule";
 import { ChangePasswordModal } from "@/components/layout/ChangePasswordModal";
 import { AdminModule } from "@/components/admin/AdminModule";
 
@@ -115,6 +117,13 @@ const MODULE_TABS: ModuleTab[] = [
     requiredPermission: "app.ticket.read",
     icon: Cpu,
     phaseNote: "Phase 6 — Demo 6 bước, Đánh giá khả thi R&D, Xử lý sự cố 6 bước",
+  },
+  {
+    key: "equipment",
+    label: "Thiết bị & Bảo trì",
+    requiredPermission: "catalog.product.read",
+    icon: Cog,
+    phaseNote: "ISO 13485 6.3 — Sổ Thiết bị nội bộ R&D/SX, Bảo trì PM/CM nội bộ & Thiết bị tại KH",
   },
   {
     key: "admin",
@@ -565,6 +574,8 @@ export function AppShell({ user }: { user: NavUserSummary }) {
             <LegalModule />
           ) : activeTab?.key === "app" ? (
             <ApplicationModule />
+          ) : activeTab?.key === "equipment" ? (
+            <EquipmentMaintenanceModule />
           ) : activeTab?.key === "admin" ? (
             <AdminModule />
           ) : (
