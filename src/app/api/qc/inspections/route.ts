@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
+  goodsReceiptItems,
+  goodsReceipts,
   productionOrders,
   products,
   qcProtocolParameters,
@@ -88,8 +90,46 @@ export async function GET(req: NextRequest) {
     measByQc.set(m.qcRecordId, arr);
   }
 
+  // Aggregate already handed-over PN quantities & PN codes per QC record
+  const handoverRows =
+    ids.length === 0
+      ? []
+      : await db
+          .select({
+            qcId: goodsReceipts.sourceRefId,
+            pnCode: goodsReceipts.code,
+            pnStatus: goodsReceipts.status,
+            qty: goodsReceiptItems.quantity,
+          })
+          .from(goodsReceiptItems)
+          .innerJoin(goodsReceipts, eq(goodsReceiptItems.goodsReceiptId, goodsReceipts.id))
+          .where(
+            and(
+              eq(goodsReceipts.sourceRefType, "QC_RECORD"),
+              inArray(goodsReceipts.sourceRefId, ids),
+              sql`${goodsReceipts.status} <> 'CANCELED'`
+            )
+          );
+
+  const handoverByQc = new Map<string, { qty: number; pnCodes: string[] }>();
+  for (const h of handoverRows) {
+    if (!h.qcId) continue;
+    const cur = handoverByQc.get(h.qcId) ?? { qty: 0, pnCodes: [] };
+    cur.qty += Number(h.qty ?? 0);
+    if (!cur.pnCodes.includes(h.pnCode)) cur.pnCodes.push(h.pnCode);
+    handoverByQc.set(h.qcId, cur);
+  }
+
   return NextResponse.json({
-    items: rows.map((r) => ({ ...r, measurements: measByQc.get(r.id) ?? [] })),
+    items: rows.map((r) => {
+      const ho = handoverByQc.get(r.id);
+      return {
+        ...r,
+        measurements: measByQc.get(r.id) ?? [],
+        handedOverQty: ho?.qty ?? 0,
+        handoverPnCodes: ho?.pnCodes ?? [],
+      };
+    }),
     pagination: {
       page,
       pageSize,

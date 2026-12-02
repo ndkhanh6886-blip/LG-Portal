@@ -30,6 +30,8 @@ interface QcRow {
   passedQty: string;
   failedQty: string;
   overallResult: string;
+  handedOverQty?: number;
+  handoverPnCodes?: string[];
 }
 
 interface RmaRow {
@@ -458,22 +460,38 @@ export function QcModule() {
                       {Number(q.passedQty)} / {Number(q.inspectedQty)}
                     </td>
                     <td className="px-3 py-2 text-right">
-                      {q.overallResult === "PASSED" && (
-                        <button
-                          type="button"
-                          disabled={submitting}
-                          onClick={() =>
-                            void apiPost(
-                              `/api/qc/inspections/${q.id}/handover`,
-                              { handoverQty: Number(q.passedQty) },
-                              `Đã bàn giao ${Number(q.passedQty)} SP đạt QC sang Phiếu nhập Kho (chờ Kho xác nhận).`
-                            )
+                      {q.overallResult === "PASSED" &&
+                        (() => {
+                          const passed = Number(q.passedQty);
+                          const handed = Number(q.handedOverQty ?? 0);
+                          const remaining = Math.max(0, passed - handed);
+                          if (remaining <= 0) {
+                            return (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
+                                ✓ Đã lập PN ({handed}/{passed})
+                                {q.handoverPnCodes?.length ? ` • ${q.handoverPnCodes.join(", ")}` : ""}
+                              </span>
+                            );
                           }
-                          className="rounded bg-[#3e5629] px-2.5 py-1 text-[11px] font-semibold text-white"
-                        >
-                          Lập PN bàn giao Kho
-                        </button>
-                      )}
+                          return (
+                            <button
+                              type="button"
+                              disabled={submitting}
+                              onClick={() =>
+                                void apiPost(
+                                  `/api/qc/inspections/${q.id}/handover`,
+                                  { handoverQty: remaining },
+                                  `Đã bàn giao ${remaining} SP đạt QC sang Phiếu nhập Kho (chờ Kho xác nhận).`
+                                )
+                              }
+                              className="rounded bg-[#3e5629] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#2f431f]"
+                            >
+                              {handed > 0
+                                ? `Lập PN bàn giao tiếp (${remaining})`
+                                : "Lập PN bàn giao Kho"}
+                            </button>
+                          );
+                        })()}
                     </td>
                   </tr>
                 ))}
