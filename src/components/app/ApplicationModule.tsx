@@ -61,6 +61,7 @@ interface TicketRow {
   ticketType: string;
   partnerName: string;
   demoProductSku: string | null;
+  demoProductName?: string | null;
   deviceSerialNo: string | null;
   demoReturnDueDate: string | null;
   currentStep: number;
@@ -561,7 +562,10 @@ export function ApplicationModule() {
                 <button
                   key={t.id}
                   type="button"
-                  onClick={() => setSelectedTicketId(t.id)}
+                  onClick={() => {
+                    setSelectedTicketId(t.id);
+                    setGateNotes("");
+                  }}
                   className={`w-full rounded-lg border p-2.5 text-left text-xs transition ${
                     activeTicket?.id === t.id
                       ? "border-[#3e5629] bg-[#f4f7f1]"
@@ -622,6 +626,40 @@ export function ApplicationModule() {
                     <span className="rounded-full bg-[#f4f7f1] px-2.5 py-0.5 text-[11px] font-semibold text-[#3e5629]">
                       Bước {activeTicket.currentStep}/6 ({activeTicket.status})
                     </span>
+                  </div>
+
+                  {/* Ticket Detail Info Strip so switching tickets is immediately visible */}
+                  <div className="grid gap-2 rounded-lg border border-[#eef2ea] bg-[#fafcf8] p-3 text-xs sm:grid-cols-3">
+                    <div>
+                      <div className="text-[10px] font-semibold uppercase text-[#526071]">Thiết bị</div>
+                      <div className="font-medium text-[#121826]">
+                        {activeTicket.demoProductSku
+                          ? `${activeTicket.demoProductSku}${activeTicket.demoProductName ? ` — ${activeTicket.demoProductName}` : ""}`
+                          : "Chưa gắn thiết bị"}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] font-semibold uppercase text-[#526071]">Số Serial máy</div>
+                      <div className="font-mono font-bold text-[#3e5629]">
+                        {activeTicket.deviceSerialNo || "—"}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] font-semibold uppercase text-[#526071]">
+                        {activeTicket.ticketType === "DEMO_6_STEPS" ? "Hạn thu hồi máy Demo" : "Ghi chú / Tóm tắt"}
+                      </div>
+                      <div className="font-mono text-[#121826]">
+                        {activeTicket.ticketType === "DEMO_6_STEPS"
+                          ? activeTicket.demoReturnDueDate || "Chưa đặt hạn"
+                          : activeTicket.reportSummary || "—"}
+                      </div>
+                    </div>
+                    {activeTicket.ticketType === "DEMO_6_STEPS" && activeTicket.reportSummary && (
+                      <div className="sm:col-span-3 border-t border-[#eef2ea] pt-1.5 text-[11px] text-[#526071]">
+                        <span className="font-semibold text-[#121826]">Nội dung đề xuất:</span>{" "}
+                        {activeTicket.reportSummary}
+                      </div>
+                    )}
                   </div>
 
                   {nextStepRow && nextStepDef && (
