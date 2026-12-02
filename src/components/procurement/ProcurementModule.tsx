@@ -708,7 +708,7 @@ export function ProcurementModule() {
                           }
                           className="inline-flex items-center gap-1 rounded border border-[#dce3d5] px-2 py-0.5 text-[11px] hover:bg-[#f4f7f1]"
                         >
-                          <Copy className="h-3 w-3" /> Nhân đôi
+                          <Copy className="h-3 w-3" /> Copy PO
                         </button>
                       </div>
                     </td>

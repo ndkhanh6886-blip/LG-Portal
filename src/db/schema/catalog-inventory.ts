@@ -84,6 +84,27 @@ export const partners = pgTable(
 );
 
 /**
+ * Multiple contact persons per Customer / Supplier (1 Khách hàng / NCC có nhiều Người liên hệ).
+ */
+export const partnerContacts = pgTable(
+  "partner_contacts",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    partnerId: uuid("partner_id")
+      .notNull()
+      .references(() => partners.id, { onDelete: "cascade" }),
+    fullName: text("full_name").notNull(),
+    position: varchar("position", { length: 120 }),
+    phone: varchar("phone", { length: 40 }),
+    email: varchar("email", { length: 255 }),
+    isPrimary: boolean("is_primary").notNull().default(false),
+    notes: text("notes"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("partner_contacts_partner_idx").on(t.partnerId)]
+);
+
+/**
  * Central Warehouse Stock Balances (Sổ tồn Kho tập trung).
  * Enforces non-negative stock at the database level (CHECK >= 0).
  */

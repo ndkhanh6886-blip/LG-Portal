@@ -57,6 +57,13 @@
       "when": 1796204965904,
       "tag": "0007_fantastic_mimic",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1796211941068,
+      "tag": "0008_nosy_mongu",
+      "breakpoints": true
     }
   ]
 }
