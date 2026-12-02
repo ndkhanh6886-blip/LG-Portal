@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import { firstHttpError, safeJson } from "@/lib/client/api";
+import { EMPTY_FILTERS, ReportFilterBar, filterQuery, type ReportFilters } from "@/components/shared/ReportFilterBar";
 import { RefreshCw, CheckCircle2, AlertTriangle, ShieldCheck, Printer, Award, Tag } from "lucide-react";
 
 interface LsxOption {
@@ -116,6 +117,7 @@ export function QcModule() {
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [rptFilters, setRptFilters] = useState<ReportFilters>(EMPTY_FILTERS);
   const [notice, setNotice] = useState<string | null>(null);
 
   const [lsxList, setLsxList] = useState<LsxOption[]>([]);
@@ -153,7 +155,7 @@ export function QcModule() {
     try {
       const [lsxRes, qcRes, rmaRes, soRes, locRes, certRes, protoRes] = await Promise.all([
         fetch("/api/production/orders?pageSize=50"),
-        fetch("/api/qc/inspections?pageSize=30"),
+        fetch(`/api/qc/inspections?${filterQuery(rptFilters, { pageSize: "30" })}`),
         fetch("/api/qc/rma"),
         fetch("/api/sales/orders?orderType=RETURN_RMA&pageSize=50"),
         fetch("/api/catalog/locations"),
@@ -192,7 +194,7 @@ export function QcModule() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [rptFilters]);
 
   useEffect(() => {
     void loadAll();
@@ -232,6 +234,14 @@ export function QcModule() {
 
   return (
     <div className="space-y-4">
+      <div className="no-print flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#dce3d5] bg-white px-3 py-2">
+        <span className="text-xs font-semibold text-[#3e5629]">Hồ sơ QC thành phẩm (lọc theo ngày lập)</span>
+        <ReportFilterBar
+          value={rptFilters}
+          onChange={setRptFilters}
+          excelHref={`/api/qc/inspections?${filterQuery(rptFilters)}`}
+        />
+      </div>
       <div className="no-print flex flex-wrap items-center justify-between gap-2 border-b border-[#dce3d5] pb-2">
         <div className="flex flex-wrap gap-1.5">
           {(

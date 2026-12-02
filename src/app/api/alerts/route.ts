@@ -1,10 +1,10 @@
 import { NextResponse } from "next/server";
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { alerts, notifications } from "@/db/schema";
 import { requireAuth } from "@/lib/auth/rbac";
 import { runAlertEvaluationSweep } from "@/lib/alerts/alert-engine";
-import { canTriggerAlertSweep, visibleAlertEntityTypes } from "@/lib/alerts/visibility";
+import { alertDepartmentScope, canTriggerAlertSweep, visibleAlertEntityTypes } from "@/lib/alerts/visibility";
 import { DomainError, withApi } from "@/lib/http";
 
 async function handleGET() {
@@ -16,12 +16,28 @@ async function handleGET() {
     return NextResponse.json({ items: [], totalActive: 0, unreadCount: 0 });
   }
 
+  const deptScope = alertDepartmentScope(auth.user);
   const activeAlerts = await db
     .select()
     .from(alerts)
-    .where(and(inArray(alerts.status, ["ACTIVE", "ESCALATED"]), inArray(alerts.entityType, allowedTypes)))
-    .orderBy(desc(alerts.createdAt))
-    .limit(100);
+    .where(
+      and(
+        inArray(alerts.status, ["ACTIVE", "ESCALATED"]),
+        inArray(alerts.entityType, allowedTypes),
+        deptScope === null
+          ? undefined
+          : deptScope.length > 0
+            ? or(isNull(alerts.departmentId), inArray(alerts.departmentId, deptScope))
+            : isNull(alerts.departmentId)
+      )
+    )
+    // Escalated first, then most severe, then newest.
+    .orderBy(
+      sql`CASE ${alerts.status} WHEN 'ESCALATED' THEN 0 ELSE 1 END`,
+      sql`CASE ${alerts.severity} WHEN 'CRITICAL' THEN 0 WHEN 'WARNING' THEN 1 ELSE 2 END`,
+      desc(alerts.createdAt)
+    )
+    .limit(200);
 
   const alertIds = activeAlerts.map((a) => a.id);
   const readRows =

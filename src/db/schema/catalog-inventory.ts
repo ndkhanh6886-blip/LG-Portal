@@ -230,8 +230,13 @@ export const deptMonthlyStocktakes = pgTable(
       .references(() => departments.id, { onDelete: "restrict" }),
     /** OPEN | DISCREPANCY | COMPLETED */
     status: varchar("status", { length: 24 }).notNull().default("OPEN"),
+    submittedBy: uuid("submitted_by").references(() => users.id, { onDelete: "restrict" }),
+    submittedAt: timestamp("submitted_at", { withTimezone: true }),
     approvedBy: uuid("approved_by").references(() => users.id, { onDelete: "restrict" }),
     approvedAt: timestamp("approved_at", { withTimezone: true }),
+    /** Manager's decision on a discrepancy: ADJUST (ghi điều chỉnh sổ) | RECOUNT (kiểm lại) */
+    resolutionDecision: varchar("resolution_decision", { length: 16 }),
+    resolutionNote: text("resolution_note"),
     version: integer("version").notNull().default(1),
     createdBy: uuid("created_by")
       .notNull()
@@ -239,7 +244,15 @@ export const deptMonthlyStocktakes = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [uniqueIndex("dept_stocktake_period_dept_uq").on(t.periodYyyymm, t.departmentId)]
+  (t) => [
+    uniqueIndex("dept_stocktake_period_dept_uq").on(t.periodYyyymm, t.departmentId),
+    check("dept_stocktake_status_chk", sql`${t.status} IN ('OPEN', 'DISCREPANCY', 'COMPLETED')`),
+    check("dept_stocktake_period_chk", sql`${t.periodYyyymm} ~ '^[0-9]{4}(0[1-9]|1[0-2])$'`),
+    check(
+      "dept_stocktake_decision_chk",
+      sql`${t.resolutionDecision} IS NULL OR ${t.resolutionDecision} IN ('ADJUST', 'RECOUNT')`
+    ),
+  ]
 );
 
 export const deptMonthlyStocktakeItems = pgTable("dept_monthly_stocktake_items", {
@@ -258,5 +271,13 @@ export const deptMonthlyStocktakeItems = pgTable("dept_monthly_stocktake_items",
   actualQty: numeric("actual_qty", { precision: 18, scale: 4 }).notNull().default("0"),
   varianceQty: numeric("variance_qty", { precision: 18, scale: 4 }).notNull().default("0"),
   explanation: text("explanation"),
+  /** PENDING | MATCHED | VARIANCE | ADJUSTED */
   resolutionStatus: varchar("resolution_status", { length: 24 }).notNull().default("PENDING"),
-});
+}, (t) => [
+  uniqueIndex("dept_stocktake_item_product_uq").on(t.stocktakeId, t.productId),
+  check("dept_stocktake_item_actual_non_neg_chk", sql`${t.actualQty} >= 0`),
+  check(
+    "dept_stocktake_item_resolution_chk",
+    sql`${t.resolutionStatus} IN ('PENDING', 'MATCHED', 'VARIANCE', 'ADJUSTED')`
+  ),
+]);

@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import { firstHttpError, safeJson } from "@/lib/client/api";
+import { EMPTY_FILTERS, ReportFilterBar, filterQuery, type ReportFilters } from "@/components/shared/ReportFilterBar";
 import {
   Plus,
   RefreshCw,
@@ -68,6 +69,7 @@ export function RdModule() {
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [rptFilters, setRptFilters] = useState<ReportFilters>(EMPTY_FILTERS);
   const [notice, setNotice] = useState<string | null>(null);
 
   const [projects, setProjects] = useState<RdProjectRow[]>([]);
@@ -95,7 +97,7 @@ export function RdModule() {
     setError(null);
     try {
       const [rRes, pRes] = await Promise.all([
-        fetch("/api/rd/projects"),
+        fetch(`/api/rd/projects?${filterQuery(rptFilters)}`),
         fetch("/api/catalog/products?lookup=1"),
       ]);
       const httpWarning = firstHttpError(rRes, pRes);
@@ -116,7 +118,7 @@ export function RdModule() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [rptFilters]);
 
   useEffect(() => {
     void loadAll();
@@ -221,6 +223,14 @@ export function RdModule() {
 
   return (
     <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#dce3d5] bg-white px-3 py-2">
+        <span className="text-xs font-semibold text-[#3e5629]">Đề tài R&D (lọc theo ngày lập)</span>
+        <ReportFilterBar
+          value={rptFilters}
+          onChange={setRptFilters}
+          excelHref={`/api/rd/projects?${filterQuery(rptFilters)}`}
+        />
+      </div>
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#dce3d5] pb-2">
         <div className="text-xs font-semibold text-[#3e5629]">
           R&amp;D Stage-Gate Control (ISO 13485:7.3) • Hồ sơ DHF bắt buộc từng giai đoạn • Phê duyệt

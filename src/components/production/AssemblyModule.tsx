@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import { firstHttpError, safeJson } from "@/lib/client/api";
+import { EMPTY_FILTERS, ReportFilterBar, filterQuery, type ReportFilters } from "@/components/shared/ReportFilterBar";
 import {
   Plus,
   RefreshCw,
@@ -164,6 +165,7 @@ export function AssemblyModule() {
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [rptFilters, setRptFilters] = useState<ReportFilters>(EMPTY_FILTERS);
   const [notice, setNotice] = useState<string | null>(null);
 
   const [products, setProducts] = useState<ProductRow[]>([]);
@@ -217,7 +219,7 @@ export function AssemblyModule() {
         fetch("/api/catalog/products?lookup=1"),
         fetch("/api/catalog/locations"),
         fetch("/api/catalog/partners?partnerType=SUPPLIER&lookup=1"),
-        fetch("/api/production/orders?pageSize=30"),
+        fetch(`/api/production/orders?${filterQuery(rptFilters, { pageSize: "30" })}`),
         fetch("/api/mrp/boms"),
         fetch("/api/subcontract/orders"),
       ]);
@@ -263,7 +265,7 @@ export function AssemblyModule() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [rptFilters]);
 
   useEffect(() => {
     void loadAll();
@@ -371,6 +373,14 @@ export function AssemblyModule() {
 
   return (
     <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#dce3d5] bg-white px-3 py-2">
+        <span className="text-xs font-semibold text-[#3e5629]">Lệnh sản xuất (lọc theo ngày lập)</span>
+        <ReportFilterBar
+          value={rptFilters}
+          onChange={setRptFilters}
+          excelHref={`/api/production/orders?${filterQuery(rptFilters)}`}
+        />
+      </div>
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#dce3d5] pb-2">
         <div className="flex flex-wrap gap-1.5">
           {(

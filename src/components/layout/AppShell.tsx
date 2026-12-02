@@ -131,14 +131,20 @@ interface AlertItem {
   message: string;
   entityType: string;
   entityId: string;
+  status?: string;
+  escalatedAt?: string | null;
   isRead: boolean;
 }
 
 function resolveModuleKeyForEntity(entityType: string): string {
   switch (entityType) {
     case "PRODUCT":
+    case "STOCK_BALANCE":
     case "GOODS_RECEIPT":
     case "DELIVERY_SLIP":
+    case "DEPARTMENT":
+    case "DEPT_STOCKTAKE":
+    case "DEPT_RETURN_REQUEST":
       return "warehouse";
     case "PURCHASE_ORDER":
     case "PURCHASE_REQUEST":
@@ -476,7 +482,19 @@ export function AppShell({ user }: { user: NavUserSummary }) {
                           }`}
                         >
                           <div className="flex items-start justify-between gap-2">
-                            <div className="font-semibold text-[#121826]">{a.title}</div>
+                            <div className="font-semibold text-[#121826]">
+                              {a.status === "ESCALATED" && (
+                                <span className="mr-1 rounded bg-red-600 px-1 py-0.5 text-[10px] font-bold text-white">
+                                  Đã chuyển cấp
+                                </span>
+                              )}
+                              {a.severity === "CRITICAL" && a.status !== "ESCALATED" && (
+                                <span className="mr-1 rounded bg-red-50 px-1 py-0.5 text-[10px] font-bold text-red-700">
+                                  Khẩn
+                                </span>
+                              )}
+                              {a.title}
+                            </div>
                             {!a.isRead && (
                               <span className="mt-0.5 h-2 w-2 shrink-0 rounded-full bg-red-500" />
                             )}

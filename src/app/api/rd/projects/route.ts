@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, lte } from "drizzle-orm";
+import { isXlsxRequest, parseDateRange, xlsxResponse } from "@/lib/report";
 import { db } from "@/db";
 import {
   appFeasibilityReviews,
@@ -22,9 +23,19 @@ const createRdSchema = z.object({
   notes: z.string().optional().nullable(),
 });
 
-async function handleGET() {
+async function handleGET(req: NextRequest) {
   const auth = await requireAuth("rd.project.read");
   if ("errorResponse" in auth) return auth.errorResponse;
+
+  const { searchParams } = new URL(req.url);
+  const { from, to } = parseDateRange(searchParams);
+  const status = (searchParams.get("status") ?? "").trim();
+  const conds = [];
+  if (from) conds.push(gte(rdProjects.createdAt, from));
+  if (to) conds.push(lte(rdProjects.createdAt, to));
+  if (status) conds.push(eq(rdProjects.status, status));
+  const whereClause = conds.length ? and(...conds) : undefined;
+  const xlsx = isXlsxRequest(searchParams);
 
   const projects = await db
     .select({
@@ -44,8 +55,28 @@ async function handleGET() {
     })
     .from(rdProjects)
     .leftJoin(products, eq(rdProjects.targetProductId, products.id))
+    .where(whereClause)
     .orderBy(desc(rdProjects.createdAt))
-    .limit(50);
+    .limit(xlsx ? 5000 : 50);
+
+  if (xlsx) {
+    const stepName = (n: number) => RD_10_STEPS.find((s) => s.stepNo === n)?.stepName ?? `Bước ${n}`;
+    return xlsxResponse(
+      "DeTai_RD",
+      ["Mã đề tài", "Tên đề tài", "Sản phẩm mục tiêu", "Bước hiện tại", "Trạng thái", "Chuyển giao SX", "Ngày lập", "Ghi chú"],
+      projects.map((p) => [
+        p.code,
+        p.title,
+        p.targetSku ? `${p.targetSku} — ${p.targetProductName ?? ""}` : "",
+        `${p.currentStep}. ${stepName(p.currentStep)}`,
+        p.status,
+        p.transferStatus,
+        p.createdAt,
+        p.notes ?? "",
+      ]),
+      "DeTai_RD"
+    );
+  }
 
   const projIds = projects.map((p) => p.id);
   const steps =

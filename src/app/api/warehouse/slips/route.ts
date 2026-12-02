@@ -1,13 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { deliverySlipItems, deliverySlips, departments, locations, products } from "@/db/schema";
+import { deliverySlipItems, deliverySlips, departments, locations, partners, products, salesOrders } from "@/db/schema";
+import { XLSX_MAX_ROWS, isXlsxRequest, num, parseDateRange, xlsxResponse } from "@/lib/report";
 import { requireAuth } from "@/lib/auth/rbac";
 import { nextDocumentCode } from "@/lib/sequence";
 import { applyPgStockAndSource, preparePgLines } from "@/lib/warehouse/pg.service";
 import { writeAuditLog } from "@/lib/audit";
-import { DomainError, dateOnly, parseOrThrow, parsePagination, readJson, withApi } from "@/lib/http";
+import { DomainError, dateOnly, optionalUuidQuery, parseOrThrow, parsePagination, readJson, withApi } from "@/lib/http";
 
 const slipItemSchema = z.object({
   productId: z.string().uuid(),
@@ -37,7 +38,83 @@ async function handleGET(req: NextRequest) {
   const slipType = (searchParams.get("slipType") ?? "").trim();
   const { page, pageSize } = parsePagination(searchParams, { defaultSize: 25, maxSize: 100 });
 
-  const whereClause = slipType ? eq(deliverySlips.slipType, slipType) : undefined;
+  const { from, to } = parseDateRange(searchParams);
+  const partnerId = optionalUuidQuery(searchParams, "partnerId");
+  const productId = optionalUuidQuery(searchParams, "productId");
+  const status = (searchParams.get("status") ?? "").trim();
+  const conds = [];
+  if (slipType) conds.push(eq(deliverySlips.slipType, slipType));
+  if (status) conds.push(eq(deliverySlips.status, status));
+  if (partnerId) {
+    conds.push(
+      sql`EXISTS (SELECT 1 FROM sales_orders so WHERE so.id = ${deliverySlips.salesOrderId} AND so.partner_id = ${partnerId})`
+    );
+  }
+  if (from) conds.push(gte(deliverySlips.createdAt, from));
+  if (to) conds.push(lte(deliverySlips.createdAt, to));
+  if (productId) {
+    conds.push(
+      sql`EXISTS (SELECT 1 FROM delivery_slip_items di WHERE di.delivery_slip_id = ${deliverySlips.id} AND di.product_id = ${productId})`
+    );
+  }
+  const whereClause = conds.length ? and(...conds) : undefined;
+
+  if (isXlsxRequest(searchParams)) {
+    const rows = await db
+      .select({
+        code: deliverySlips.code,
+        slipType: deliverySlips.slipType,
+        status: deliverySlips.status,
+        createdAt: deliverySlips.createdAt,
+        deliveryDate: deliverySlips.deliveryDate,
+        locationName: locations.name,
+        soCode: salesOrders.code,
+        partnerName: partners.name,
+        departmentName: departments.name,
+        sku: products.sku,
+        productName: products.name,
+        unit: products.unit,
+        lotCode: deliverySlipItems.lotCodeNorm,
+        serialNo: deliverySlipItems.serialNoNorm,
+        quantity: deliverySlipItems.quantity,
+        unitPrice: deliverySlipItems.unitPrice,
+        lineTotal: deliverySlipItems.lineTotal,
+      })
+      .from(deliverySlips)
+      .innerJoin(locations, eq(deliverySlips.locationId, locations.id))
+      .innerJoin(deliverySlipItems, eq(deliverySlipItems.deliverySlipId, deliverySlips.id))
+      .innerJoin(products, eq(deliverySlipItems.productId, products.id))
+      .leftJoin(salesOrders, eq(deliverySlips.salesOrderId, salesOrders.id))
+      .leftJoin(partners, eq(salesOrders.partnerId, partners.id))
+      .leftJoin(departments, eq(deliverySlips.targetDepartmentId, departments.id))
+      .where(whereClause)
+      .orderBy(desc(deliverySlips.createdAt))
+      .limit(XLSX_MAX_ROWS);
+    return xlsxResponse(
+      "PhieuXuatKho",
+      ["Mã PG", "Loại", "Trạng thái", "Ngày lập", "Ngày giao", "Kho", "SO", "Khách hàng", "Bộ phận nhận", "Mã hàng", "Tên hàng", "ĐVT", "Lot", "Serial", "Số lượng", "Đơn giá", "Thành tiền"],
+      rows.map((r) => [
+        r.code,
+        r.slipType === "SO_DELIVERY" ? "Giao hàng theo SO (PGH)" : "Cấp NVL theo PR",
+        r.status,
+        r.createdAt,
+        r.deliveryDate ?? "",
+        r.locationName,
+        r.soCode ?? "",
+        r.partnerName ?? "",
+        r.departmentName ?? "",
+        r.sku,
+        r.productName,
+        r.unit,
+        r.lotCode,
+        r.serialNo,
+        num(r.quantity),
+        num(r.unitPrice),
+        num(r.lineTotal),
+      ]),
+      "PhieuXuat"
+    );
+  }
   const [countRes] = await db
     .select({ total: sql<number>`count(*)::int` })
     .from(deliverySlips)

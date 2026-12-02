@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import { apiJson } from "@/lib/client/api";
+import { AlertThresholdsPanel } from "@/components/admin/AlertThresholdsPanel";
 
 interface RoleRef {
   roleCode: string;
@@ -231,6 +232,8 @@ export function AdminUsersModule({ currentUserId }: { currentUserId: string }) {
           </tbody>
         </table>
       </div>
+
+      <AlertThresholdsPanel />
 
       {roleEdit && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4">

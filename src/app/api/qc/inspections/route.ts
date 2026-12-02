@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
+import { isXlsxRequest, num, parseDateRange, xlsxResponse } from "@/lib/report";
 import { db } from "@/db";
 import {
   productionOrders,
@@ -43,7 +44,66 @@ async function handleGET(req: NextRequest) {
   const page = Math.max(1, Number(searchParams.get("page") ?? 1));
   const pageSize = Math.min(100, Math.max(1, Number(searchParams.get("pageSize") ?? 25)));
 
-  const [countRes] = await db.select({ total: sql<number>`count(*)::int` }).from(qcRecords);
+  const { from, to } = parseDateRange(searchParams);
+  const overallResult = (searchParams.get("overallResult") ?? "").trim();
+  const conds = [];
+  if (from) conds.push(gte(qcRecords.createdAt, from));
+  if (to) conds.push(lte(qcRecords.createdAt, to));
+  if (overallResult) conds.push(eq(qcRecords.overallResult, overallResult));
+  const whereClause = conds.length ? and(...conds) : undefined;
+
+  if (isXlsxRequest(searchParams)) {
+    const all = await db
+      .select({
+        code: qcRecords.code,
+        lsxCode: productionOrders.code,
+        orderKind: productionOrders.orderKind,
+        sku: products.sku,
+        productName: products.name,
+        lotCode: qcRecords.lotCode,
+        serialList: qcRecords.serialList,
+        hwStatus: qcRecords.hwStatus,
+        swStatus: qcRecords.swStatus,
+        perfStatus: qcRecords.perfStatus,
+        inspectedQty: qcRecords.inspectedQty,
+        passedQty: qcRecords.passedQty,
+        failedQty: qcRecords.failedQty,
+        overallResult: qcRecords.overallResult,
+        inspectedAt: qcRecords.inspectedAt,
+        createdAt: qcRecords.createdAt,
+      })
+      .from(qcRecords)
+      .innerJoin(productionOrders, eq(qcRecords.productionOrderId, productionOrders.id))
+      .innerJoin(products, eq(qcRecords.productId, products.id))
+      .where(whereClause)
+      .orderBy(desc(qcRecords.createdAt))
+      .limit(5000);
+    return xlsxResponse(
+      "HoSoQC",
+      ["Mã QC", "LSX", "Loại", "Mã SP", "Tên SP", "Lot", "Serial", "QC phần cứng", "QC phần mềm", "QC hiệu năng", "SL kiểm", "Đạt", "Không đạt", "Kết quả", "Ngày kiểm", "Ngày lập"],
+      all.map((r) => [
+        r.code,
+        r.lsxCode,
+        r.orderKind === "DEMO" ? "Demo" : "Thương mại",
+        r.sku,
+        r.productName,
+        r.lotCode,
+        (r.serialList ?? []).join(", "),
+        r.hwStatus,
+        r.swStatus,
+        r.perfStatus,
+        num(r.inspectedQty),
+        num(r.passedQty),
+        num(r.failedQty),
+        r.overallResult,
+        r.inspectedAt,
+        r.createdAt,
+      ]),
+      "HoSoQC"
+    );
+  }
+
+  const [countRes] = await db.select({ total: sql<number>`count(*)::int` }).from(qcRecords).where(whereClause);
   const rows = await db
     .select({
       id: qcRecords.id,
@@ -70,6 +130,7 @@ async function handleGET(req: NextRequest) {
     .from(qcRecords)
     .innerJoin(productionOrders, eq(qcRecords.productionOrderId, productionOrders.id))
     .innerJoin(products, eq(qcRecords.productId, products.id))
+    .where(whereClause)
     .orderBy(desc(qcRecords.createdAt))
     .limit(pageSize)
     .offset((page - 1) * pageSize);

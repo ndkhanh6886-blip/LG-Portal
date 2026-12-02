@@ -167,7 +167,8 @@ export type DeptMaterialMovementType =
   | "RECEIVE_FROM_PG"
   | "CONSUME_USAGE"
   | "RETURN_TO_WAREHOUSE"
-  | "STOCKTAKE_ADJUST";
+  | "STOCKTAKE_ADJUST"
+  | "USAGE_ADJUST";
 
 export interface DeptMaterialMovementInput {
   departmentId: string;

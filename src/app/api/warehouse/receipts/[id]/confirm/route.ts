@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   deptReturnRequests,
   goodsReceiptItems,
   goodsReceipts,
   productionOrders,
+  products,
   purchaseOrderItems,
   purchaseOrders,
   qcRecords,
@@ -74,6 +75,26 @@ async function handlePOST(req: NextRequest, context: { params: Promise<{ id: str
       throw new InventoryError("Phiếu nhập không có dòng hàng nào.", "EMPTY_ITEMS", 400);
     }
     const thisTotal = lines.reduce((sum, l) => sum + Number(l.quantity), 0);
+
+    // CB20: items whose product requires traceability must carry a Lot or Serial before stock-in.
+    if (receipt.receiptType !== "DEPT_NVL_RETURN") {
+      const productIds = [...new Set(lines.map((l) => l.productId))];
+      const tracked = await tx
+        .select({ id: products.id, sku: products.sku })
+        .from(products)
+        .where(and(inArray(products.id, productIds), eq(products.requiresLotSerial, true)));
+      const trackedIds = new Map(tracked.map((p) => [p.id, p.sku]));
+      const missing = lines.find(
+        (l) => trackedIds.has(l.productId) && !l.lotCodeNorm.trim() && !l.serialNoNorm.trim()
+      );
+      if (missing) {
+        throw new InventoryError(
+          `CB20: Mặt hàng ${trackedIds.get(missing.productId)} bắt buộc Lot/Serial. Đã chặn xác nhận nhập kho.`,
+          "CB20_MISSING_LOT_SERIAL",
+          400
+        );
+      }
+    }
 
     // Loc Giang rule: CUSTOMER_RMA must have passed QC inspection BEFORE stock-in (CB19 cumulative).
     if (receipt.receiptType === "CUSTOMER_RMA") {

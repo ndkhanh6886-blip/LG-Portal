@@ -13,7 +13,7 @@ import {
   check,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
-import { users } from "./core";
+import { departments, users } from "./core";
 import { partners, products } from "./catalog-inventory";
 import { deliverySlips, purchaseOrders, salesOrders } from "./commerce-warehouse";
 import { rdProjects } from "./production-qc-rd";
@@ -297,6 +297,8 @@ export const alerts = pgTable(
     message: text("message").notNull(),
     entityType: varchar("entity_type", { length: 64 }).notNull(),
     entityId: uuid("entity_id").notNull(),
+    /** Recipient department (phòng đề xuất / phòng giữ NVL); null = visible by permission only. */
+    departmentId: uuid("department_id").references(() => departments.id, { onDelete: "set null" }),
     /** ACTIVE | ESCALATED | RESOLVED */
     status: varchar("status", { length: 16 }).notNull().default("ACTIVE"),
     escalatedAt: timestamp("escalated_at", { withTimezone: true }),

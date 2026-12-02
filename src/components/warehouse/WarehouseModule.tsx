@@ -3,6 +3,8 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { apiJson, firstHttpError, safeJson } from "@/lib/client/api";
 import { Download, Lock, Plus, RefreshCw, CheckCircle2, AlertTriangle, Trash2 } from "lucide-react";
+import { EMPTY_FILTERS, ReportFilterBar, filterQuery, type ReportFilters } from "@/components/shared/ReportFilterBar";
+import { DeptStocktakePanel } from "@/components/warehouse/DeptStocktakePanel";
 
 interface ProductRow {
   id: string;
@@ -125,6 +127,8 @@ export function WarehouseModule() {
   const [searchInput, setSearchInput] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [locationFilter, setLocationFilter] = useState("");
+  const [pnFilters, setPnFilters] = useState<ReportFilters>(EMPTY_FILTERS);
+  const [pgFilters, setPgFilters] = useState<ReportFilters>(EMPTY_FILTERS);
 
   // Quick-create product form
   const [newSku, setNewSku] = useState("");
@@ -188,8 +192,8 @@ export function WarehouseModule() {
       const [pRes, sRes, rRes, gRes, dRes, poRes, soRes] = await Promise.all([
         fetch(`/api/catalog/products?q=${qParam}&pageSize=50`),
         fetch(`/api/warehouse/stock?q=${qParam}&locationId=${locParam}&pageSize=50`),
-        fetch(`/api/warehouse/receipts?pageSize=25`),
-        fetch(`/api/warehouse/slips?pageSize=25`),
+        fetch(`/api/warehouse/receipts?${filterQuery(pnFilters, { pageSize: "25" })}`),
+        fetch(`/api/warehouse/slips?${filterQuery(pgFilters, { pageSize: "25" })}`),
         fetch(`/api/warehouse/dept-materials`),
         fetch(`/api/procurement/orders?pageSize=30`),
         fetch(`/api/sales/orders?pageSize=30`),
@@ -230,7 +234,7 @@ export function WarehouseModule() {
     } finally {
       setLoading(false);
     }
-  }, [debouncedSearch, locationFilter]);
+  }, [debouncedSearch, locationFilter, pnFilters, pgFilters]);
 
   useEffect(() => {
     void loadMeta();
@@ -870,6 +874,13 @@ export function WarehouseModule() {
           {/* Left: PN */}
           <div className="space-y-3 rounded-xl border border-[#dce3d5] bg-white p-4">
             <h3 className="text-sm font-bold text-[#3e5629]">Phiếu Nhập Kho (5 loại PN)</h3>
+            <ReportFilterBar
+              value={pnFilters}
+              onChange={setPnFilters}
+              partnerType="SUPPLIER"
+              partnerLabel="Tất cả nhà cung cấp"
+              excelHref={`/api/warehouse/receipts?${filterQuery(pnFilters)}`}
+            />
             <form onSubmit={handleCreateReceipt} className="space-y-2">
               <div className="grid gap-2 sm:grid-cols-2">
                 <select
@@ -1033,6 +1044,13 @@ export function WarehouseModule() {
             <h3 className="text-sm font-bold text-[#3e5629]">
               Phiếu Xuất Kho (PG — Kho khóa sửa sau phát hành)
             </h3>
+            <ReportFilterBar
+              value={pgFilters}
+              onChange={setPgFilters}
+              partnerType="CUSTOMER"
+              partnerLabel="Tất cả khách hàng"
+              excelHref={`/api/warehouse/slips?${filterQuery(pgFilters)}`}
+            />
             <form onSubmit={handleCreateSlip} className="space-y-2">
               <div className="grid gap-2 sm:grid-cols-2">
                 <select
@@ -1234,11 +1252,21 @@ export function WarehouseModule() {
 
       {/* SUB-TAB 4: DEPT NVL BALANCES */}
       {subTab === "dept_nvl" && (
+        <div className="space-y-4">
         <div className="overflow-x-auto rounded-xl border border-[#dce3d5] bg-white">
-          <div className="border-b border-[#dce3d5] bg-[#f4f7f1] px-3 py-2 text-xs text-[#3e5629]">
-            <strong>Nguyên tắc vàng:</strong> Tồn NVL tại bộ phận tách biệt hoàn toàn với Kho tập
-            trung. Ghi nhận sử dụng tại đây <strong>KHÔNG</strong> trừ tồn Kho tập trung lần thứ hai;
-            khi hoàn trả cuối tháng được Kho xác nhận PN nhập lại mới cộng dồn vào Kho tập trung.
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#dce3d5] bg-[#f4f7f1] px-3 py-2 text-xs text-[#3e5629]">
+            <span>
+              <strong>Nguyên tắc vàng:</strong> Tồn NVL tại bộ phận tách biệt hoàn toàn với Kho tập
+              trung. Ghi nhận sử dụng tại đây <strong>KHÔNG</strong> trừ tồn Kho tập trung lần thứ hai;
+              khi hoàn trả cuối tháng được Kho xác nhận PN nhập lại mới cộng dồn vào Kho tập trung.
+            </span>
+            <a
+              href="/api/warehouse/dept-materials?format=xlsx"
+              className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[#3e5629] px-2.5 py-1 font-semibold text-white hover:bg-[#2f431f]"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Xuất Excel tồn tại bộ phận
+            </a>
           </div>
           <table className="w-full text-left text-xs">
             <thead className="border-b border-[#dce3d5] bg-[#f8faf6] text-[#526071]">
@@ -1274,22 +1302,30 @@ export function WarehouseModule() {
                         <button
                           type="button"
                           disabled={submitting || Number(b.qtyOnHand) <= 0}
-                          onClick={() =>
+                          onClick={() => {
+                            const raw = window.prompt(
+                              `Số lượng ${b.sku} đã sử dụng thực tế (tối đa ${Number(b.qtyOnHand)} ${b.unit}):`,
+                              "1"
+                            );
+                            const qty = Number((raw ?? "").replace(",", "."));
+                            if (!raw || !Number.isFinite(qty) || qty <= 0) return;
+                            const projectRef = window.prompt("Dự án / công việc sử dụng (có thể để trống):", "") ?? "";
                             void handleDeptAction(
                               {
                                 action: "consume",
                                 departmentId: b.departmentId,
                                 productId: b.productId,
                                 lotCode: b.lotCode,
-                                quantity: 1,
-                                purpose: b.departmentCode === "RD" ? "RD" : "PRODUCTION",
+                                quantity: qty,
+                                purpose: b.departmentCode === "RD" ? "RD" : b.departmentCode === "QC" ? "QC" : "PRODUCTION",
+                                projectRef: projectRef.trim() || null,
                               },
-                              `Đã ghi nhận sử dụng 1 ${b.unit} ${b.sku} tại ${b.departmentName} (không giảm tồn Kho tập trung).`
-                            )
-                          }
+                              `Đã ghi nhận sử dụng ${qty} ${b.unit} ${b.sku} tại ${b.departmentName} (không giảm tồn Kho tập trung).`
+                            );
+                          }}
                           className="rounded border border-[#3e5629] px-2 py-0.5 text-[11px] font-medium text-[#3e5629] hover:bg-[#f4f7f1] disabled:opacity-40"
                         >
-                          Dùng 1
+                          Ghi nhận sử dụng
                         </button>
                         <button
                           type="button"
@@ -1318,6 +1354,8 @@ export function WarehouseModule() {
               )}
             </tbody>
           </table>
+        </div>
+        <DeptStocktakePanel departments={departments} onChanged={loadData} />
         </div>
       )}
     </div>

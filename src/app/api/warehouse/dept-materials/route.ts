@@ -1,24 +1,28 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   deliverySlipItems,
   deliverySlips,
   departments,
   deptMaterialBalances,
+  deptMaterialLedger,
   deptReturnRequestItems,
   deptReturnRequests,
   goodsReceiptItems,
   goodsReceipts,
   products,
+  users,
 } from "@/db/schema";
 import { assertAnyPermission, canActForDepartment, hasPermission, requireAuth } from "@/lib/auth/rbac";
 import { InventoryError, postDeptMaterialMovement } from "@/lib/inventory/ledger.service";
 import { nextDocumentCode, getVietnamPeriodYymm } from "@/lib/sequence";
 import { normalizeCode } from "@/lib/text";
 import { writeAuditLog } from "@/lib/audit";
-import { optionalUuidQuery, withApi } from "@/lib/http";
+import { DomainError, optionalUuidQuery, withApi } from "@/lib/http";
+import { isXlsxRequest, num, parseDateRange, xlsxResponse } from "@/lib/report";
+import { effectiveUsage, round4 } from "@/lib/warehouse/stocktake";
 
 const actionSchema = z.discriminatedUnion("action", [
   z.object({
@@ -34,6 +38,14 @@ const actionSchema = z.discriminatedUnion("action", [
     purpose: z.enum(["PRODUCTION", "RD", "QC"]),
     projectRef: z.string().optional().nullable(),
     notes: z.string().optional().nullable(),
+  }),
+  z.object({
+    action: z.literal("adjust_usage"),
+    departmentId: z.string().uuid(),
+    /** The CONSUME_USAGE ledger entry being corrected (history is kept, never overwritten). */
+    ledgerEntryId: z.string().uuid(),
+    correctedQuantity: z.coerce.number().min(0, "Số lượng sử dụng điều chỉnh không được âm.").max(1e12),
+    reason: z.string().trim().min(3, "Vui lòng ghi lý do điều chỉnh.").max(1000),
   }),
   z.object({
     action: z.literal("return_surplus"),
@@ -71,6 +83,10 @@ async function handleGET(req: NextRequest) {
   }
   const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
 
+  if (searchParams.get("view") === "ledger") {
+    return deptLedgerReport(searchParams, departmentId, seesAll ? null : Array.from(auth.user.departmentIds));
+  }
+
   const balances = await db
     .select({
       id: deptMaterialBalances.id,
@@ -91,7 +107,115 @@ async function handleGET(req: NextRequest) {
     .where(whereClause)
     .orderBy(departments.code, desc(deptMaterialBalances.updatedAt));
 
+  if (isXlsxRequest(searchParams)) {
+    return xlsxResponse(
+      "TonNVL_TaiBoPhan",
+      ["Bộ phận", "Mã hàng", "Tên hàng", "ĐVT", "Số Lot", "Tồn tại bộ phận", "Cập nhật"],
+      balances.map((b) => [b.departmentName, b.sku, b.productName, b.unit, b.lotCode, num(b.qtyOnHand), b.updatedAt]),
+      "TonNVL_BoPhan"
+    );
+  }
+
   return NextResponse.json({ items: balances });
+}
+
+const MOVEMENT_LABEL: Record<string, string> = {
+  RECEIVE_FROM_PG: "Nhận từ Kho (PG)",
+  CONSUME_USAGE: "Ghi nhận sử dụng",
+  USAGE_ADJUST: "Điều chỉnh sử dụng",
+  RETURN_TO_WAREHOUSE: "Hoàn trả Kho",
+  STOCKTAKE_ADJUST: "Điều chỉnh kiểm kê",
+};
+
+/**
+ * NVL movement history at departments, by product, department, purpose and period
+ * (received / used / returned / adjusted). Usage corrections link to the original entry.
+ */
+async function deptLedgerReport(
+  searchParams: URLSearchParams,
+  departmentId: string | null,
+  ownDepartments: string[] | null
+) {
+  const { from, to } = parseDateRange(searchParams);
+  const productId = optionalUuidQuery(searchParams, "productId");
+  const purpose = (searchParams.get("purpose") ?? "").trim();
+  const movementType = (searchParams.get("movementType") ?? "").trim();
+
+  const conds = [];
+  if (departmentId) conds.push(eq(deptMaterialLedger.departmentId, departmentId));
+  if (ownDepartments) {
+    conds.push(ownDepartments.length > 0 ? inArray(deptMaterialLedger.departmentId, ownDepartments) : sql`false`);
+  }
+  if (productId) conds.push(eq(deptMaterialLedger.productId, productId));
+  if (purpose) conds.push(eq(deptMaterialLedger.purpose, purpose));
+  if (movementType) conds.push(eq(deptMaterialLedger.movementType, movementType));
+  if (from) conds.push(gte(deptMaterialLedger.createdAt, from));
+  if (to) conds.push(lte(deptMaterialLedger.createdAt, to));
+
+  const xlsx = isXlsxRequest(searchParams);
+  const rows = await db
+    .select({
+      id: deptMaterialLedger.id,
+      createdAt: deptMaterialLedger.createdAt,
+      departmentId: deptMaterialLedger.departmentId,
+      departmentName: departments.name,
+      productId: products.id,
+      sku: products.sku,
+      productName: products.name,
+      unit: products.unit,
+      lotCode: deptMaterialLedger.lotCodeNorm,
+      movementType: deptMaterialLedger.movementType,
+      qtyDelta: deptMaterialLedger.qtyDelta,
+      balanceAfter: deptMaterialLedger.balanceAfter,
+      purpose: deptMaterialLedger.purpose,
+      projectRef: deptMaterialLedger.projectRef,
+      refType: deptMaterialLedger.refType,
+      refId: deptMaterialLedger.refId,
+      notes: deptMaterialLedger.notes,
+      createdByName: users.fullName,
+      adjustedTotal: sql<string>`(
+        SELECT COALESCE(SUM(a.qty_delta), 0) FROM dept_material_ledger a
+        WHERE a.movement_type = 'USAGE_ADJUST' AND a.ref_id = ${deptMaterialLedger.id}
+      )`,
+    })
+    .from(deptMaterialLedger)
+    .innerJoin(departments, eq(departments.id, deptMaterialLedger.departmentId))
+    .innerJoin(products, eq(products.id, deptMaterialLedger.productId))
+    .innerJoin(users, eq(users.id, deptMaterialLedger.createdBy))
+    .where(conds.length ? and(...conds) : undefined)
+    .orderBy(desc(deptMaterialLedger.createdAt))
+    .limit(xlsx ? 5000 : 300);
+
+  if (xlsx) {
+    return xlsxResponse(
+      "LichSu_NVL_BoPhan",
+      ["Thời gian", "Bộ phận", "Mã hàng", "Tên hàng", "ĐVT", "Lot", "Nghiệp vụ", "Số lượng (+/-)", "Tồn sau", "Mục đích", "Dự án", "Người thực hiện", "Ghi chú"],
+      rows.map((r) => [
+        r.createdAt,
+        r.departmentName,
+        r.sku,
+        r.productName,
+        r.unit,
+        r.lotCode,
+        MOVEMENT_LABEL[r.movementType] ?? r.movementType,
+        num(r.qtyDelta),
+        num(r.balanceAfter),
+        r.purpose,
+        r.projectRef ?? "",
+        r.createdByName,
+        r.notes ?? "",
+      ]),
+      "LichSu_NVL_BoPhan"
+    );
+  }
+  return NextResponse.json({
+    items: rows.map((r) => ({
+      ...r,
+      movementLabel: MOVEMENT_LABEL[r.movementType] ?? r.movementType,
+      effectiveUsedQty:
+        r.movementType === "CONSUME_USAGE" ? effectiveUsage(Number(r.qtyDelta), [Number(r.adjustedTotal)]) : null,
+    })),
+  });
 }
 
 async function handlePOST(req: NextRequest) {
@@ -224,6 +348,61 @@ async function handlePOST(req: NextRequest) {
           afterJson: { departmentId: data.departmentId, usedQty: data.quantity, balanceAfter: mov.balanceAfter },
         });
         return mov;
+      });
+      return NextResponse.json(res);
+    }
+
+    if (data.action === "adjust_usage") {
+      const res = await db.transaction(async (tx) => {
+        // Lock the original entry so two corrections of the same usage serialize.
+        const lockedRes = await tx.execute<{ id: string }>(
+          sql`SELECT id FROM dept_material_ledger WHERE id = ${data.ledgerEntryId} FOR UPDATE`
+        );
+        if (lockedRes.rows.length === 0) throw new DomainError("Không tìm thấy dòng ghi nhận sử dụng.", "NOT_FOUND", 404);
+        const [orig] = await tx
+          .select()
+          .from(deptMaterialLedger)
+          .where(eq(deptMaterialLedger.id, data.ledgerEntryId))
+          .limit(1);
+        if (!orig || orig.movementType !== "CONSUME_USAGE") {
+          throw new DomainError("Chỉ điều chỉnh được dòng ghi nhận sử dụng.", "INVALID_ENTRY", 400);
+        }
+        if (orig.departmentId !== data.departmentId) {
+          throw new DomainError("Dòng ghi nhận không thuộc bộ phận đã chọn.", "DEPT_MISMATCH", 400);
+        }
+        const adj = await tx
+          .select({ qtyDelta: deptMaterialLedger.qtyDelta })
+          .from(deptMaterialLedger)
+          .where(and(eq(deptMaterialLedger.movementType, "USAGE_ADJUST"), eq(deptMaterialLedger.refId, orig.id)));
+        const current = effectiveUsage(Number(orig.qtyDelta), adj.map((a) => Number(a.qtyDelta)));
+        // Less usage than recorded: NVL comes back to the department balance (and vice versa).
+        const delta = round4(current - data.correctedQuantity);
+        if (Math.abs(delta) <= 0.0001) {
+          throw new DomainError("Số lượng điều chỉnh trùng với số lượng đang ghi nhận.", "NO_CHANGE", 400);
+        }
+        const mov = await postDeptMaterialMovement(tx, {
+          departmentId: orig.departmentId,
+          productId: orig.productId,
+          lotCode: orig.lotCodeNorm,
+          movementType: "USAGE_ADJUST",
+          qtyDelta: delta,
+          purpose: orig.purpose,
+          projectRef: orig.projectRef,
+          refType: "DEPT_USAGE_ADJUST",
+          refId: orig.id,
+          notes: data.reason,
+          actorId: auth.user.id,
+        });
+        await writeAuditLog(tx, {
+          actorId: auth.user.id,
+          action: "DEPT_NVL_USAGE_ADJUST",
+          entityType: "DEPT_MATERIAL_LEDGER",
+          entityId: orig.id,
+          beforeJson: { usedQty: current },
+          afterJson: { usedQty: data.correctedQuantity, balanceAfter: mov.balanceAfter },
+          reason: data.reason,
+        });
+        return { usedQtyBefore: current, usedQtyAfter: data.correctedQuantity, balanceAfter: mov.balanceAfter };
       });
       return NextResponse.json(res);
     }

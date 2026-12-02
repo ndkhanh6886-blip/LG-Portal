@@ -1,13 +1,30 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { goodsReceiptItems, goodsReceipts, locations, products, purchaseOrderItems, purchaseOrders } from "@/db/schema";
+import {
+  goodsReceiptItems,
+  goodsReceipts,
+  locations,
+  partners,
+  products,
+  purchaseOrderItems,
+  purchaseOrders,
+} from "@/db/schema";
+import { XLSX_MAX_ROWS, isXlsxRequest, num, parseDateRange, xlsxResponse } from "@/lib/report";
+
+const RECEIPT_TYPE_LABEL: Record<string, string> = {
+  PO_NVL_OEM: "PN mua hàng (NVL/OEM)",
+  PRODUCTION_FG: "PN sản xuất",
+  PRODUCTION_DEMO: "PN hàng Demo",
+  DEPT_NVL_RETURN: "PN hoàn trả NVL",
+  CUSTOMER_RMA: "PN khách trả",
+};
 import { requireAuth } from "@/lib/auth/rbac";
 import { nextDocumentCode } from "@/lib/sequence";
 import { normalizeCode } from "@/lib/text";
 import { writeAuditLog } from "@/lib/audit";
-import { DomainError, dateOnly, withApi } from "@/lib/http";
+import { DomainError, dateOnly, optionalUuidQuery, withApi } from "@/lib/http";
 
 const receiptItemSchema = z.object({
   productId: z.string().uuid(),
@@ -47,10 +64,79 @@ async function handleGET(req: NextRequest) {
   const page = Math.max(1, Number(searchParams.get("page") ?? 1));
   const pageSize = Math.min(100, Math.max(1, Number(searchParams.get("pageSize") ?? 25)));
 
+  const { fromDate, toDate } = parseDateRange(searchParams);
+  const supplierId = optionalUuidQuery(searchParams, "partnerId");
+  const productId = optionalUuidQuery(searchParams, "productId");
+  const xlsx = isXlsxRequest(searchParams);
+
   const conditions = [];
   if (receiptType) conditions.push(eq(goodsReceipts.receiptType, receiptType));
   if (status) conditions.push(eq(goodsReceipts.status, status));
+  if (fromDate) conditions.push(gte(goodsReceipts.receiptDate, fromDate));
+  if (toDate) conditions.push(lte(goodsReceipts.receiptDate, toDate));
+  if (supplierId) {
+    conditions.push(
+      sql`EXISTS (SELECT 1 FROM purchase_orders po WHERE po.id = ${goodsReceipts.purchaseOrderId} AND po.supplier_id = ${supplierId})`
+    );
+  }
+  if (productId) {
+    conditions.push(
+      sql`EXISTS (SELECT 1 FROM goods_receipt_items gi WHERE gi.goods_receipt_id = ${goodsReceipts.id} AND gi.product_id = ${productId})`
+    );
+  }
   const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
+
+  if (xlsx) {
+    const rows = await db
+      .select({
+        code: goodsReceipts.code,
+        receiptType: goodsReceipts.receiptType,
+        status: goodsReceipts.status,
+        receiptDate: goodsReceipts.receiptDate,
+        locationName: locations.name,
+        poCode: purchaseOrders.code,
+        supplierName: partners.name,
+        sku: products.sku,
+        productName: products.name,
+        unit: products.unit,
+        lotCode: goodsReceiptItems.lotCodeNorm,
+        serialNo: goodsReceiptItems.serialNoNorm,
+        quantity: goodsReceiptItems.quantity,
+        unitCost: goodsReceiptItems.unitCost,
+        confirmedAt: goodsReceipts.confirmedAt,
+      })
+      .from(goodsReceipts)
+      .innerJoin(locations, eq(goodsReceipts.locationId, locations.id))
+      .innerJoin(goodsReceiptItems, eq(goodsReceiptItems.goodsReceiptId, goodsReceipts.id))
+      .innerJoin(products, eq(goodsReceiptItems.productId, products.id))
+      .leftJoin(purchaseOrders, eq(goodsReceipts.purchaseOrderId, purchaseOrders.id))
+      .leftJoin(partners, eq(purchaseOrders.supplierId, partners.id))
+      .where(whereClause)
+      .orderBy(desc(goodsReceipts.receiptDate), goodsReceipts.code)
+      .limit(XLSX_MAX_ROWS);
+    return xlsxResponse(
+      "PhieuNhapKho",
+      ["Mã PN", "Loại PN", "Trạng thái", "Ngày nhập", "Kho", "PO", "Nhà cung cấp", "Mã hàng", "Tên hàng", "ĐVT", "Lot", "Serial", "Số lượng", "Đơn giá", "Kho xác nhận lúc"],
+      rows.map((r) => [
+        r.code,
+        RECEIPT_TYPE_LABEL[r.receiptType] ?? r.receiptType,
+        r.status,
+        r.receiptDate,
+        r.locationName,
+        r.poCode ?? "",
+        r.supplierName ?? "",
+        r.sku,
+        r.productName,
+        r.unit,
+        r.lotCode,
+        r.serialNo,
+        num(r.quantity),
+        num(r.unitCost),
+        r.confirmedAt,
+      ]),
+      "PhieuNhap"
+    );
+  }
 
   const [countRes] = await db
     .select({ total: sql<number>`count(*)::int` })

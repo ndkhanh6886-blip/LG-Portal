@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   fileAttachments,
@@ -13,6 +13,19 @@ import { requireAuth } from "@/lib/auth/rbac";
 import { nextDocumentCode } from "@/lib/sequence";
 import { writeAuditLog } from "@/lib/audit";
 import { withApi } from "@/lib/http";
+import { isXlsxRequest, num, parseDateRange, xlsxResponse } from "@/lib/report";
+
+const STAGE_LABEL: Record<string, string> = {
+  DRAFT: "Lập lệnh",
+  APPROVED: "Đã duyệt",
+  MECHANICAL: "Lắp ráp cơ khí",
+  ELECTRICAL: "Lắp ráp điện",
+  ASSEMBLED: "Hoàn chỉnh",
+  IN_QC: "Đang QC",
+  PARTIAL_STOCKED: "Nhập một phần",
+  COMPLETED: "Hoàn tất",
+  CANCELED: "Đã hủy",
+};
 
 const DHR_STAGES = ["MECHANICAL", "ELECTRICAL", "ASSEMBLED", "IN_QC"] as const;
 
@@ -92,7 +105,60 @@ async function handleGET(req: NextRequest) {
   const page = Math.max(1, Number(searchParams.get("page") ?? 1));
   const pageSize = Math.min(100, Math.max(1, Number(searchParams.get("pageSize") ?? 25)));
 
-  const whereClause = stageStatus ? eq(productionOrders.stageStatus, stageStatus) : undefined;
+  const { from, to } = parseDateRange(searchParams);
+  const orderKind = (searchParams.get("orderKind") ?? "").trim();
+  const conds = [];
+  if (stageStatus) conds.push(eq(productionOrders.stageStatus, stageStatus));
+  if (orderKind) conds.push(eq(productionOrders.orderKind, orderKind));
+  if (from) conds.push(gte(productionOrders.createdAt, from));
+  if (to) conds.push(lte(productionOrders.createdAt, to));
+  const whereClause = conds.length ? and(...conds) : undefined;
+
+  if (isXlsxRequest(searchParams)) {
+    const all = await db
+      .select({
+        code: productionOrders.code,
+        orderKind: productionOrders.orderKind,
+        sku: products.sku,
+        productName: products.name,
+        unit: products.unit,
+        locationName: locations.name,
+        plannedQty: productionOrders.plannedQty,
+        stockedQty: productionOrders.stockedQty,
+        autoLotCode: productionOrders.autoLotCode,
+        serialNumbers: productionOrders.serialNumbers,
+        dueDate: productionOrders.dueDate,
+        stageStatus: productionOrders.stageStatus,
+        createdAt: productionOrders.createdAt,
+      })
+      .from(productionOrders)
+      .innerJoin(products, eq(productionOrders.productId, products.id))
+      .innerJoin(locations, eq(productionOrders.locationId, locations.id))
+      .where(whereClause)
+      .orderBy(desc(productionOrders.createdAt))
+      .limit(5000);
+    return xlsxResponse(
+      "LenhSanXuat",
+      ["Mã LSX", "Loại", "Mã SP", "Tên SP", "ĐVT", "Nhà máy", "SL kế hoạch", "Đã nhập kho", "Số Lot", "Serial", "Hạn hoàn thành", "Trạng thái", "Ngày lập"],
+      all.map((r) => [
+        r.code,
+        r.orderKind === "DEMO" ? "Demo" : "Thương mại",
+        r.sku,
+        r.productName,
+        r.unit,
+        r.locationName,
+        num(r.plannedQty),
+        num(r.stockedQty),
+        r.autoLotCode,
+        (r.serialNumbers ?? []).join(", "),
+        r.dueDate ?? "",
+        STAGE_LABEL[r.stageStatus] ?? r.stageStatus,
+        r.createdAt,
+      ]),
+      "LenhSanXuat"
+    );
+  }
+
   const [countRes] = await db
     .select({ total: sql<number>`count(*)::int` })
     .from(productionOrders)
