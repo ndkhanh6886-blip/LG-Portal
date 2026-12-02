@@ -2,10 +2,13 @@ import { and, eq, lt, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   alerts,
+  appTickets,
   debtLedgers,
   deliverySlips,
   goodsReceipts,
   invoices,
+  legalContracts,
+  legalProductRegistrations,
   payments,
   productionOrders,
   products,
@@ -220,6 +223,63 @@ export async function runAlertEvaluationSweep(): Promise<{
       message: `Chứng từ thanh toán ${pay.code} (${Number(pay.amount).toLocaleString("vi-VN")} đ) chưa được Kế toán xác nhận.`,
       entityType: "PAYMENT",
       entityId: pay.id,
+    });
+  }
+
+  // 7. Legal & Application Alerts: TBYT/ISO expiring <= 90 days, Contracts expiring <= 60 days, Demo overdue
+  const todayMs = Date.parse(`${todayStr}T00:00:00Z`);
+  const legalRegs = await db.select().from(legalProductRegistrations);
+  for (const reg of legalRegs) {
+    if (!reg.expiryDate) continue;
+    const daysLeft = Math.floor(
+      (Date.parse(`${reg.expiryDate}T00:00:00Z`) - todayMs) / (24 * 60 * 60 * 1000)
+    );
+    if (daysLeft <= 90) {
+      candidates.push({
+        alertCode: "LEG_REG_EXPIRING",
+        dedupKey: `LEG_REG_EXP:${reg.id}`,
+        severity: daysLeft < 0 ? "CRITICAL" : "WARNING",
+        title: `Pháp chế: Hồ sơ ${reg.regType} (${reg.licenseNumber}) ${daysLeft < 0 ? "ĐÃ HẾT HẠN" : `còn ${daysLeft} ngày`}`,
+        message: `Hồ sơ pháp lý ${reg.code} hết hạn ngày ${reg.expiryDate}.`,
+        entityType: "LEGAL_PRODUCT_REGISTRATION",
+        entityId: reg.id,
+      });
+    }
+  }
+
+  const legalCts = await db.select().from(legalContracts);
+  for (const ct of legalCts) {
+    if (!ct.expiryDate || ct.reviewStatus === "TERMINATED") continue;
+    const daysLeft = Math.floor(
+      (Date.parse(`${ct.expiryDate}T00:00:00Z`) - todayMs) / (24 * 60 * 60 * 1000)
+    );
+    if (daysLeft <= 60) {
+      candidates.push({
+        alertCode: "LEG_CONTRACT_EXPIRING",
+        dedupKey: `LEG_CT_EXP:${ct.id}`,
+        severity: daysLeft < 0 ? "CRITICAL" : "WARNING",
+        title: `Pháp chế: Hợp đồng ${ct.code} ${daysLeft < 0 ? "ĐÃ HẾT HẠN" : `sắp hết hạn (${daysLeft} ngày)`}`,
+        message: `${ct.title} — ngày hết hạn ${ct.expiryDate}.`,
+        entityType: "LEGAL_CONTRACT",
+        entityId: ct.id,
+      });
+    }
+  }
+
+  const demoTickets = await db
+    .select()
+    .from(appTickets)
+    .where(and(eq(appTickets.ticketType, "DEMO_6_STEPS"), lt(appTickets.demoReturnDueDate, todayStr)));
+  for (const t of demoTickets) {
+    if (t.currentStep >= 6) continue;
+    candidates.push({
+      alertCode: "APP_DEMO_OVERDUE",
+      dedupKey: `APP_DEMO_OVERDUE:${t.id}`,
+      severity: "WARNING",
+      title: `APP: Thiết bị Demo quá hạn thu hồi (${t.code})`,
+      message: `Phiếu Demo ${t.code} (Serial: ${t.deviceSerialNo || "—"}) quá hạn thu hồi ${t.demoReturnDueDate}.`,
+      entityType: "APP_TICKET",
+      entityId: t.id,
     });
   }
 

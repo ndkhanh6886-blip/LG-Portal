@@ -1,0 +1,77 @@
+import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import { desc, eq } from "drizzle-orm";
+import { db } from "@/db";
+import { appFeasibilityReviews, rdProjects } from "@/db/schema";
+import { requireAuth } from "@/lib/auth/rbac";
+import { writeAuditLog } from "@/lib/audit";
+
+const createFeasibilitySchema = z.object({
+  rdProjectId: z.string().uuid(),
+  recommendation: z.enum(["FEASIBLE", "NOT_FEASIBLE", "NEED_INFO"]),
+  technicalNotes: z.string().optional().nullable(),
+  clinicalLabNotes: z.string().optional().nullable(),
+});
+
+export async function GET() {
+  const auth = await requireAuth("app.ticket.read");
+  if ("errorResponse" in auth) return auth.errorResponse;
+
+  const items = await db
+    .select({
+      id: appFeasibilityReviews.id,
+      rdProjectId: appFeasibilityReviews.rdProjectId,
+      rdCode: rdProjects.code,
+      rdTitle: rdProjects.title,
+      recommendation: appFeasibilityReviews.recommendation,
+      technicalNotes: appFeasibilityReviews.technicalNotes,
+      clinicalLabNotes: appFeasibilityReviews.clinicalLabNotes,
+      createdAt: appFeasibilityReviews.createdAt,
+    })
+    .from(appFeasibilityReviews)
+    .innerJoin(rdProjects, eq(appFeasibilityReviews.rdProjectId, rdProjects.id))
+    .orderBy(desc(appFeasibilityReviews.createdAt))
+    .limit(50);
+
+  return NextResponse.json({ items });
+}
+
+export async function POST(req: NextRequest) {
+  const auth = await requireAuth("app.feasibility.write");
+  if ("errorResponse" in auth) return auth.errorResponse;
+
+  let body: unknown;
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: "Dữ liệu JSON không hợp lệ." }, { status: 400 });
+  }
+
+  const parsed = createFeasibilitySchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json({ error: "Dữ liệu đánh giá khả thi không hợp lệ." }, { status: 400 });
+  }
+
+  const [created] = await db
+    .insert(appFeasibilityReviews)
+    .values({
+      rdProjectId: parsed.data.rdProjectId,
+      recommendation: parsed.data.recommendation,
+      technicalNotes: parsed.data.technicalNotes ?? null,
+      clinicalLabNotes: parsed.data.clinicalLabNotes ?? null,
+      reviewedBy: auth.user.id,
+    })
+    .returning();
+
+  if (created) {
+    await writeAuditLog(db, {
+      actorId: auth.user.id,
+      action: "APP_FEASIBILITY_REVIEW",
+      entityType: "RD_PROJECT",
+      entityId: parsed.data.rdProjectId,
+      afterJson: { recommendation: created.recommendation },
+    });
+  }
+
+  return NextResponse.json({ item: created }, { status: 201 });
+}
