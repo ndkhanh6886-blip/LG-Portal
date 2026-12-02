@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { firstHttpError, safeJson } from "@/lib/client/api";
+import { firstHttpError, safeJson, withoutForbidden } from "@/lib/client/api";
 import {
   Download,
   RefreshCw,
@@ -163,7 +163,7 @@ export function AccountingModule() {
         fetch("/api/procurement/orders?pageSize=100"),
         fetch("/api/admin/company"),
       ]);
-      const httpWarning = firstHttpError(dRes, pRes, iRes, partRes, sRes, poRes);
+      const httpWarning = firstHttpError(dRes, pRes, partRes, ...withoutForbidden(iRes, sRes, poRes));
       const [dData, pData, iData, partData, sData, poData, compData] = await Promise.all([
         safeJson(dRes),
         safeJson(pRes),

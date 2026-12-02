@@ -71,6 +71,14 @@ export async function safeJson(res: Response): Promise<any> {
 }
 
 /** First failing response of a batch, as a user-facing message (null when all succeeded). */
+/**
+ * Drops 403 responses of optional, role-dependent lists (e.g. quotations for a Kho user) so they
+ * do not raise the "missing permission" banner; the related section simply stays empty.
+ */
+export function withoutForbidden(...responses: Response[]): Response[] {
+  return responses.filter((r) => r.status !== 403);
+}
+
 export function firstHttpError(...responses: Response[]): string | null {
   const bad = responses.find((r) => !r.ok);
   if (!bad) return null;

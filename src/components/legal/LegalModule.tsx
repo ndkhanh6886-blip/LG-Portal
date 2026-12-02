@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { firstHttpError, safeJson } from "@/lib/client/api";
+import { firstHttpError, safeJson, withoutForbidden } from "@/lib/client/api";
 import { Plus, RefreshCw, CheckCircle2, AlertTriangle, Lock, Upload, FileText, RotateCcw, Printer } from "lucide-react";
 import { DEFAULT_COMPANY_PROFILE, type CompanyProfile } from "@/lib/company-profile";
 
@@ -108,7 +108,8 @@ export function LegalModule() {
         fetch("/api/legal/contracts"),
         fetch("/api/admin/company"),
       ]);
-      const httpWarning = firstHttpError(pRes, partRes, rRes, cRes);
+      // Contracts / NDA are confidential: users without legal.contract.read just do not see them.
+      const httpWarning = firstHttpError(pRes, partRes, rRes, ...withoutForbidden(cRes));
       const [pData, partData, rData, cData, compData] = await Promise.all([
         safeJson(pRes),
         safeJson(partRes),

@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { firstHttpError, safeJson } from "@/lib/client/api";
+import { firstHttpError, safeJson, withoutForbidden } from "@/lib/client/api";
 import { computeDocumentTotals } from "@/lib/commerce/pricing";
 import {
   Copy,
@@ -297,9 +297,10 @@ export function SalesModule() {
         ),
         fetch("/api/sales/pipeline"),
       ]);
-      const httpWarning = firstHttpError(cRes, pRes, qRes, oRes, pipeRes);
-      if (!oRes.ok || !qRes.ok) {
-        setError("Không thể tải dữ liệu Kinh doanh.");
+      const httpWarning = firstHttpError(cRes, pRes, oRes, ...withoutForbidden(qRes, pipeRes));
+      // SO list is the core of this module; quotations/pipeline are optional (e.g. Kho only reads SO).
+      if (!oRes.ok) {
+        setError(httpWarning ?? "Không thể tải dữ liệu Kinh doanh.");
         return;
       }
       const [cData, pData, qData, oData, pipeData] = await Promise.all([
@@ -388,8 +389,8 @@ export function SalesModule() {
     }
   }
 
-  async function apiAction(url: string, method: string, payload: unknown, okMsg: string) {
-    if (submitting) return;
+  async function apiAction(url: string, method: string, payload: unknown, okMsg: string): Promise<boolean> {
+    if (submitting) return false;
     setSubmitting(true);
     setError(null);
     setNotice(null);
@@ -402,15 +403,23 @@ export function SalesModule() {
       const data = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) {
         setError(data.error ?? `Thao tác thất bại (HTTP ${res.status}).`);
-        return;
+        return false;
       }
       setNotice(okMsg);
       await loadAll();
+      return true;
     } catch {
       setError("Mất kết nối máy chủ. Thao tác chưa được lưu.");
+      return false;
     } finally {
       setSubmitting(false);
     }
+  }
+
+  /** Clears the shared QT/SO line form after a document is created (prevents accidental duplicates). */
+  function resetDocForm() {
+    setDocPartnerId("");
+    setDocLines([{ productId: "", quantity: "1", unitPrice: "0" }]);
   }
 
   return (
@@ -501,7 +510,7 @@ export function SalesModule() {
                 setError("Cần ít nhất 1 dòng sản phẩm hợp lệ.");
                 return;
               }
-              await apiAction(
+              const ok = await apiAction(
                 "/api/sales/orders",
                 "POST",
                 {
@@ -513,6 +522,7 @@ export function SalesModule() {
                 },
                 `Đã tạo đơn hàng SO mới (${validItems.length} dòng sản phẩm).`
               );
+              if (ok) resetDocForm();
             }}
             className="space-y-2.5 rounded-xl border border-[#dce3d5] bg-white p-3.5"
           >
@@ -956,7 +966,7 @@ export function SalesModule() {
                 setError("Cần ít nhất 1 dòng sản phẩm hợp lệ.");
                 return;
               }
-              await apiAction(
+              const ok = await apiAction(
                 "/api/sales/quotations",
                 "POST",
                 {
@@ -967,6 +977,7 @@ export function SalesModule() {
                 },
                 `Đã tạo báo giá QT mới (${validItems.length} dòng sản phẩm).`
               );
+              if (ok) resetDocForm();
             }}
             className="no-print space-y-2.5 rounded-xl border border-[#dce3d5] bg-white p-3.5"
           >
@@ -1113,6 +1124,7 @@ export function SalesModule() {
                         >
                           <Printer className="h-3 w-3" /> In A4
                         </button>
+                        {!["ACCEPTED", "REJECTED", "EXPIRED", "CANCELED"].includes(q.status) && (
                         <button
                           type="button"
                           disabled={submitting}
@@ -1128,6 +1140,7 @@ export function SalesModule() {
                         >
                           <ArrowRight className="h-3 w-3" /> Lên SO
                         </button>
+                        )}
                         <button
                           type="button"
                           disabled={submitting}

@@ -38,6 +38,8 @@ export interface NavUserSummary {
   fullName: string;
   isAdmin: boolean;
   mustChangePassword: boolean;
+  /** Department of the primary role; decides which module opens first. */
+  primaryDepartmentCode?: string | null;
   permissions: string[];
   roles: Array<{ roleName: string; departmentName: string }>;
 }
@@ -170,12 +172,28 @@ function resolveModuleKeyForEntity(entityType: string): string {
   }
 }
 
+/** Landing module per primary department (BOD / others fall back to the first visible module). */
+const DEPT_HOME_TAB: Record<string, string> = {
+  SALES: "sales",
+  PROCUREMENT: "procurement",
+  WAREHOUSE: "warehouse",
+  ASSEMBLY: "assembly",
+  RD: "rd",
+  QC: "qc",
+  ACCOUNTING: "accounting",
+  LEGAL: "legal",
+  APP: "app",
+};
+
 export function AppShell({ user }: { user: NavUserSummary }) {
   const router = useRouter();
   const visibleTabs = MODULE_TABS.filter(
     (t) => user.isAdmin || user.permissions.includes(t.requiredPermission)
   );
-  const [activeKey, setActiveKey] = useState<string>(visibleTabs[0]?.key ?? "warehouse");
+  const homeKey = user.primaryDepartmentCode ? DEPT_HOME_TAB[user.primaryDepartmentCode] : undefined;
+  const [activeKey, setActiveKey] = useState<string>(
+    (homeKey && visibleTabs.some((t) => t.key === homeKey) ? homeKey : visibleTabs[0]?.key) ?? "warehouse"
+  );
   const [loggingOut, setLoggingOut] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [alertsOpen, setAlertsOpen] = useState(false);

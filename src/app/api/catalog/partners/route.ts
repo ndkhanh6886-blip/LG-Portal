@@ -4,7 +4,7 @@ import { and, asc, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
 import { partnerSearchCondition } from "@/lib/search";
 import { db } from "@/db";
 import { partnerContacts, partners, products, supplierProducts } from "@/db/schema";
-import { requireAuth } from "@/lib/auth/rbac";
+import { hasAnyPermission, hasPermission, requireAuth } from "@/lib/auth/rbac";
 import { normalizeCode, removeVietnameseTones } from "@/lib/text";
 import { writeAuditLog } from "@/lib/audit";
 import { parsePagination, pgErrorCode, withApi } from "@/lib/http";
@@ -31,11 +31,33 @@ const createPartnerSchema = z.object({
   contacts: z.array(contactInputSchema).optional(),
 });
 
-async function handleGET(req: NextRequest) {
-  const auth = await requireAuth("catalog.partner.read");
-  if ("errorResponse" in auth) return auth.errorResponse;
+/**
+ * Modules whose forms need a customer / supplier dropdown without full partner-catalog access
+ * (e.g. Assembly picks the LGC vendor, APP the hospital). They only get id / code / name.
+ */
+const PARTNER_LOOKUP_PERMISSIONS = [
+  "sales.so.read",
+  "procurement.po.read",
+  "warehouse.stock.read",
+  "assembly.lsx.read",
+  "qc.inspection.read",
+  "accounting.debt.read",
+  "legal.registry.read",
+  "app.ticket.read",
+];
 
+async function handleGET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
+  const lookupOnly = searchParams.get("lookup") === "1";
+  const base = await requireAuth();
+  if ("errorResponse" in base) return base.errorResponse;
+  const fullAccess = hasPermission(base.user, "catalog.partner.read");
+  if (!fullAccess && !(lookupOnly && hasAnyPermission(base.user, PARTNER_LOOKUP_PERMISSIONS))) {
+    // Re-run the standard check so the 403 is audited exactly like every other endpoint.
+    const auth = await requireAuth("catalog.partner.read");
+    if ("errorResponse" in auth) return auth.errorResponse;
+  }
+
   const q = (searchParams.get("q") ?? "").trim();
   const partnerType = (searchParams.get("partnerType") ?? "").trim();
   // lookup=1: dropdown mode for forms (up to 2000 rows ordered by code, never truncated at 100).
@@ -68,6 +90,18 @@ async function handleGET(req: NextRequest) {
     .orderBy(lookup ? asc(partners.code) : desc(partners.createdAt))
     .limit(pageSize)
     .offset((page - 1) * pageSize);
+
+  if (!fullAccess) {
+    return NextResponse.json({
+      items: rows.map((r) => ({ id: r.id, code: r.code, name: r.name, partnerType: r.partnerType })),
+      pagination: {
+        page,
+        pageSize,
+        total: countRes?.total ?? 0,
+        totalPages: Math.max(1, Math.ceil((countRes?.total ?? 0) / pageSize)),
+      },
+    });
+  }
 
   const ids = rows.map((r) => r.id);
   const [contactRows, suppliedRows] =

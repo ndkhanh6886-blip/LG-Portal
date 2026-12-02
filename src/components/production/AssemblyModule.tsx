@@ -185,6 +185,10 @@ export function AssemblyModule() {
   const [prodId, setProdId] = useState("");
   const [locId, setLocId] = useState("");
   const [orderKind, setOrderKind] = useState("COMMERCIAL");
+  // LSX only for own-made goods: finished goods (commercial) or the separate DEMO codes.
+  const lsxProducts = products.filter((p) =>
+    orderKind === "DEMO" ? p.itemGroup === "DEMO" : p.itemGroup === "FINISHED_GOOD"
+  );
   const [plannedQty, setPlannedQty] = useState("5");
 
   // DHR Workbench state
@@ -434,6 +438,10 @@ export function AssemblyModule() {
           <form
             onSubmit={(e) => {
               e.preventDefault();
+              if (!lsxProducts.some((p) => p.id === prodId)) {
+                setError("Vui lòng chọn thành phẩm cần sản xuất.");
+                return;
+              }
               void apiCall(
                 "/api/production/orders",
                 "POST",
@@ -443,12 +451,13 @@ export function AssemblyModule() {
             }}
             className="grid gap-2 rounded-xl border border-[#dce3d5] bg-white p-3.5 md:grid-cols-6"
           >
-            <select value={prodId} onChange={(e) => setProdId(e.target.value)} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs md:col-span-2">
-              {products.map((p) => (
+            <select value={lsxProducts.some((p) => p.id === prodId) ? prodId : ""} onChange={(e) => setProdId(e.target.value)} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs md:col-span-2">
+              <option value="">-- Chọn thành phẩm cần sản xuất --</option>
+              {lsxProducts.map((p) => (
                 <option key={p.id} value={p.id}>{p.sku} — {p.name} ({p.itemGroup})</option>
               ))}
             </select>
-            <select value={orderKind} onChange={(e) => setOrderKind(e.target.value)} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs">
+            <select value={orderKind} onChange={(e) => { setOrderKind(e.target.value); setProdId(""); }} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs">
               <option value="COMMERCIAL">Thương mại</option>
               <option value="DEMO">Hàng Demo (mã riêng)</option>
             </select>

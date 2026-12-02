@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { apiJson, firstHttpError, safeJson } from "@/lib/client/api";
+import { apiJson, firstHttpError, safeJson, withoutForbidden } from "@/lib/client/api";
 import { EMPTY_FILTERS, ReportFilterBar, filterQuery, type ReportFilters } from "@/components/shared/ReportFilterBar";
 import { DeptStocktakePanel } from "@/components/warehouse/DeptStocktakePanel";
 import { Download, Lock, Plus, RefreshCw, CheckCircle2, AlertTriangle, Trash2, Printer } from "lucide-react";
@@ -122,8 +122,18 @@ export function WarehouseModule() {
   const [receipts, setReceipts] = useState<ReceiptRow[]>([]);
   const [slips, setSlips] = useState<SlipRow[]>([]);
   const [deptBalances, setDeptBalances] = useState<DeptBalRow[]>([]);
-  const [openPos, setOpenPos] = useState<Array<{ id: string; code: string; supplierName: string }>>([]);
-  const [openSos, setOpenSos] = useState<Array<{ id: string; code: string; partnerName: string }>>([]);
+  const [openPos, setOpenPos] = useState<
+    Array<{
+      id: string;
+      code: string;
+      supplierName: string;
+      status: string;
+      items?: Array<{ productId: string; quantity: string; receivedQty: string }>;
+    }>
+  >([]);
+  const [openSos, setOpenSos] = useState<
+    Array<{ id: string; code: string; partnerName: string; fulfillmentStatus?: string }>
+  >([]);
   const [company, setCompany] = useState<CompanyProfile>(DEFAULT_COMPANY_PROFILE);
   const [printDoc, setPrintDoc] = useState<
     | { kind: "PN"; doc: ReceiptRow }
@@ -152,6 +162,9 @@ export function WarehouseModule() {
   const [cfgWarranty, setCfgWarranty] = useState("12");
   const [cfgSpecs, setCfgSpecs] = useState("");
   const [cfgAccessories, setCfgAccessories] = useState("");
+
+  // Services carry no stock: never offer them on PN / PG lines.
+  const stockProducts = products.filter((p) => p.isStockTracked);
 
   // Multi-line PN form
   const [pnType, setPnType] = useState("PO_NVL_OEM");
@@ -212,7 +225,7 @@ export function WarehouseModule() {
         fetch(`/api/procurement/orders?pageSize=30`),
         fetch(`/api/sales/orders?pageSize=30`),
       ]);
-      const httpWarning = firstHttpError(pRes, sRes, rRes, gRes, dRes, poRes, soRes);
+      const httpWarning = firstHttpError(pRes, sRes, rRes, gRes, dRes, ...withoutForbidden(poRes, soRes));
       if (!pRes.ok || !sRes.ok) {
         setError("Không thể tải dữ liệu kho từ máy chủ. Vui lòng kiểm tra phiên đăng nhập.");
         return;
@@ -232,10 +245,20 @@ export function WarehouseModule() {
       setReceipts(rData.items ?? []);
       setSlips(gData.items ?? []);
       setDeptBalances(dData.items ?? []);
-      setOpenPos(poData.items ?? []);
-      setOpenSos(soData.items ?? []);
-      if (pData.items?.[0]) {
-        const firstPid = pData.items[0].id as string;
+      // Only documents that can still be received / delivered against.
+      setOpenPos(
+        ((poData.items ?? []) as typeof openPos).filter((po) =>
+          ["APPROVED", "ORDERED", "PARTIAL_RECEIVED"].includes(po.status)
+        )
+      );
+      setOpenSos(
+        ((soData.items ?? []) as typeof openSos).filter(
+          (so) => !["DELIVERED", "CANCELED"].includes(so.fulfillmentStatus ?? "")
+        )
+      );
+      const firstStock = ((pData.items ?? []) as ProductRow[]).find((p) => p.isStockTracked);
+      if (firstStock) {
+        const firstPid = firstStock.id;
         setPnLines((prev) =>
           prev.map((l, idx) => (idx === 0 && !l.productId ? { ...l, productId: firstPid } : l))
         );
@@ -334,7 +357,7 @@ export function WarehouseModule() {
       setNotice(
         `Đã lập phiếu nhập ${data.item?.code} (${validItems.length} dòng hàng — Chờ Kho xác nhận để cộng tồn).`
       );
-      setPnLines([{ productId: products[0]?.id ?? "", lotCode: "", expiryDate: "", quantity: "10" }]);
+      setPnLines([{ productId: stockProducts[0]?.id ?? "", lotCode: "", expiryDate: "", quantity: "10" }]);
       await loadData();
     } catch {
       setError("Lỗi kết nối khi lập phiếu nhập.");
@@ -410,7 +433,7 @@ export function WarehouseModule() {
       setNotice(
         `Đã phát hành phiếu xuất ${data.item?.code} (${validItems.length} dòng hàng — tự động khóa chỉnh sửa với Kho).`
       );
-      setPgLines([{ productId: products[0]?.id ?? "", lotCode: "", quantity: "5" }]);
+      setPgLines([{ productId: stockProducts[0]?.id ?? "", lotCode: "", quantity: "5" }]);
       await loadData();
     } catch {
       setError("Lỗi kết nối khi xuất kho.");
@@ -640,7 +663,7 @@ export function WarehouseModule() {
                       </td>
                       <td className="px-3 py-2 text-[11px] text-[#526071]">
                         <div>
-                          {p.isStockTracked ? "Theo dõi tồn kho" : "Dịch vụ (không tồn ảo)"}
+                          {p.isStockTracked ? "Theo dõi tồn kho" : "Dịch vụ (không quản lý tồn kho)"}
                           {p.requiresLotSerial ? " • Bắt buộc Lot/SN" : ""}
                         </div>
                         <div className="text-[10px]">
@@ -923,7 +946,20 @@ export function WarehouseModule() {
               {pnType === "PO_NVL_OEM" && (
                 <select
                   value={pnPoId}
-                  onChange={(e) => setPnPoId(e.target.value)}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    setPnPoId(id);
+                    // Pre-fill the PN with what is still outstanding on the PO.
+                    const po = openPos.find((p) => p.id === id);
+                    const remaining = (po?.items ?? [])
+                      .map((i) => ({ productId: i.productId, left: Number(i.quantity) - Number(i.receivedQty) }))
+                      .filter((i) => i.left > 0);
+                    if (remaining.length > 0) {
+                      setPnLines(
+                        remaining.map((i) => ({ productId: i.productId, lotCode: "", expiryDate: "", quantity: String(i.left) }))
+                      );
+                    }
+                  }}
                   className="w-full rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs"
                 >
                   <option value="">-- Liên kết Đơn mua hàng PO (tùy chọn) --</option>
@@ -946,7 +982,7 @@ export function WarehouseModule() {
                       }
                       className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs sm:col-span-5"
                     >
-                      {products.map((p) => (
+                      {stockProducts.map((p) => (
                         <option key={p.id} value={p.id}>
                           {p.sku} — {p.name}
                         </option>
@@ -1003,7 +1039,7 @@ export function WarehouseModule() {
                   onClick={() =>
                     setPnLines((prev) => [
                       ...prev,
-                      { productId: products[0]?.id ?? "", lotCode: "", expiryDate: "", quantity: "1" },
+                      { productId: stockProducts[0]?.id ?? "", lotCode: "", expiryDate: "", quantity: "1" },
                     ])
                   }
                   className="inline-flex items-center gap-1 rounded-md border border-[#3e5629] px-2 py-1 text-[11px] font-semibold text-[#3e5629] hover:bg-[#f4f7f1]"
@@ -1137,7 +1173,7 @@ export function WarehouseModule() {
                       }
                       className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs sm:col-span-6"
                     >
-                      {products.map((p) => (
+                      {stockProducts.map((p) => (
                         <option key={p.id} value={p.id}>
                           {p.sku} — {p.name}
                         </option>
@@ -1183,7 +1219,7 @@ export function WarehouseModule() {
                   onClick={() =>
                     setPgLines((prev) => [
                       ...prev,
-                      { productId: products[0]?.id ?? "", lotCode: "", quantity: "1" },
+                      { productId: stockProducts[0]?.id ?? "", lotCode: "", quantity: "1" },
                     ])
                   }
                   className="inline-flex items-center gap-1 rounded-md border border-[#3e5629] px-2 py-1 text-[11px] font-semibold text-[#3e5629] hover:bg-[#f4f7f1]"

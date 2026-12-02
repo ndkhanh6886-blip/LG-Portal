@@ -18,6 +18,8 @@ export default async function HomePage() {
         fullName: user.fullName,
         isAdmin: user.isAdmin,
         mustChangePassword: user.mustChangePassword,
+        primaryDepartmentCode:
+          (user.roles.find((r) => r.isPrimary) ?? user.roles[0])?.departmentCode ?? null,
         permissions: Array.from(user.permissions),
         roles: user.roles.map((r) => ({
           roleName: r.roleName,

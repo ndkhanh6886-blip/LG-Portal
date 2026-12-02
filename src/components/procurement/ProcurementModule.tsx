@@ -843,25 +843,9 @@ export function ProcurementModule() {
                             Đã đặt hàng
                           </button>
                         )}
-                        {po.status === "ORDERED" && (
-                          <button
-                            type="button"
-                            disabled={submitting}
-                            onClick={() =>
-                              void apiAction(
-                                `/api/procurement/orders/${po.id}`,
-                                "PATCH",
-                                { action: "mark_partial_received", version: po.version },
-                                `Đã cập nhật ${po.code}: Nhận một phần.`
-                              )
-                            }
-                            className="rounded bg-amber-600 px-2 py-0.5 text-[11px] font-semibold text-white"
-                          >
-                            Nhận 1 phần
-                          </button>
-                        )}
                         {(po.status === "ORDERED" || po.status === "PARTIAL_RECEIVED") && (
                           <>
+                            {po.status === "PARTIAL_RECEIVED" && (
                             <button
                               type="button"
                               disabled={submitting}
@@ -870,13 +854,14 @@ export function ProcurementModule() {
                                   `/api/procurement/orders/${po.id}`,
                                   "PATCH",
                                   { action: "mark_completed", version: po.version },
-                                  `Đã hoàn tất đơn mua hàng ${po.code}.`
+                                  `Đã đóng ${po.code}: không nhận thêm phần còn thiếu.`
                                 )
                               }
                               className="rounded bg-emerald-700 px-2 py-0.5 text-[11px] font-semibold text-white"
                             >
-                              Hoàn tất
+                              Đóng PO (thiếu hàng)
                             </button>
+                            )}
                             <button
                               type="button"
                               disabled={submitting}
@@ -902,25 +887,6 @@ export function ProcurementModule() {
                               Tiến độ
                             </button>
                           </>
-                        )}
-                        {(po.status === "DRAFT" || po.status === "ORDERED") && (
-                          <button
-                            type="button"
-                            disabled={submitting}
-                            onClick={() => {
-                              const reason = window.prompt(`Nhập lý do hủy ${po.code}:`);
-                              if (!reason || reason.trim().length < 3) return;
-                              void apiAction(
-                                `/api/procurement/orders/${po.id}`,
-                                "PATCH",
-                                { action: "cancel", version: po.version, reason: reason.trim() },
-                                `Đã hủy đơn mua hàng ${po.code}.`
-                              );
-                            }}
-                            className="rounded border border-red-200 px-2 py-0.5 text-[11px] text-red-700 hover:bg-red-50"
-                          >
-                            Hủy
-                          </button>
                         )}
                         <button
                           type="button"

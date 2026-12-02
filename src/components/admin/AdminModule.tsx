@@ -205,8 +205,8 @@ export function AdminModule() {
     })();
   }, [notifUserId]);
 
-  async function apiRequest(url: string, method: string, payload: unknown, okMsg: string) {
-    if (submitting) return;
+  async function apiRequest(url: string, method: string, payload: unknown, okMsg: string): Promise<boolean> {
+    if (submitting) return false;
     setSubmitting(true);
     setError(null);
     setNotice(null);
@@ -219,12 +219,14 @@ export function AdminModule() {
       const data = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) {
         setError(data.error ?? `Thao tác thất bại (HTTP ${res.status}).`);
-        return;
+        return false;
       }
       setNotice(okMsg);
       await loadAll();
+      return true;
     } catch {
       setError("Mất kết nối máy chủ.");
+      return false;
     } finally {
       setSubmitting(false);
     }
@@ -373,7 +375,7 @@ export function AdminModule() {
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              await apiRequest(
+              const ok = await apiRequest(
                 "/api/admin/users",
                 "POST",
                 {
@@ -386,10 +388,12 @@ export function AdminModule() {
                 },
                 `Đã tạo tài khoản nhân sự "${newUsername}".`
               );
+              if (!ok) return; // keep what the admin typed so they can fix the error
               setNewUsername("");
               setNewEmail("");
               setNewFullName("");
               setNewPhone("");
+              setNewPassword("");
             }}
             className="grid gap-2 rounded-xl border border-[#dce3d5] bg-white p-3.5 md:grid-cols-7"
           >
@@ -597,13 +601,13 @@ export function AdminModule() {
                   type="button"
                   disabled={submitting}
                   onClick={async () => {
-                    await apiRequest(
+                    const ok = await apiRequest(
                       `/api/admin/users/${editingRolesUser.id}`,
                       "PATCH",
                       { mode: "set_roles", version: editingRolesUser.version, assignments: draftAssignments },
                       `Đã cập nhật vai trò kiêm nhiệm cho ${editingRolesUser.fullName}.`
                     );
-                    setEditingRolesUser(null);
+                    if (ok) setEditingRolesUser(null);
                   }}
                   className="rounded-md bg-[#3e5629] px-4 py-1.5 text-xs font-semibold text-white"
                 >

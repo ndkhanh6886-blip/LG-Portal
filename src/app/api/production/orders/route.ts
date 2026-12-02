@@ -288,6 +288,13 @@ async function handlePOST(req: NextRequest) {
       { status: 400 }
     );
   }
+  if (data.orderKind === "COMMERCIAL" && prod.itemGroup !== "FINISHED_GOOD" && prod.itemGroup !== "DEMO") {
+    // Only own-made finished goods are produced; NVL / OEM are bought and services carry no stock.
+    return NextResponse.json(
+      { error: `Chỉ lập Lệnh sản xuất cho Hàng sản xuất (thành phẩm). Mã ${prod.sku} thuộc nhóm ${prod.itemGroup}.` },
+      { status: 400 }
+    );
+  }
   if (data.orderKind === "COMMERCIAL" && prod.itemGroup === "DEMO") {
     return NextResponse.json(
       { error: `Sản phẩm Demo (${prod.sku}) phải lập theo Lệnh sản xuất Demo, không lẫn thương mại.` },
