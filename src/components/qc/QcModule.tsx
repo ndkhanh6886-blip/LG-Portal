@@ -56,7 +56,7 @@ interface MeasurementRow {
 interface CertRow {
   id: string;
   code: string;
-  certType: "CQ" | "CO";
+  certType: "CQ" | "CO" | "COA";
   qcCode: string;
   hwStatus: string;
   swStatus: string;
@@ -138,7 +138,7 @@ export function QcModule() {
   const [rmaDecision, setRmaDecision] = useState("RESTOCK_APPROVED");
 
   // CO / CQ form
-  const [certType, setCertType] = useState<"CQ" | "CO">("CQ");
+  const [certType, setCertType] = useState<"CQ" | "CO" | "COA">("CQ");
   const [certQcId, setCertQcId] = useState("");
   const [certSerial, setCertSerial] = useState("");
   const [certStd, setCertStd] = useState("ISO 13485:2016 / TCCS Loc Giang Science");
@@ -571,9 +571,10 @@ export function QcModule() {
             }}
             className="no-print grid gap-2 rounded-xl border border-[#dce3d5] bg-white p-3.5 md:grid-cols-6"
           >
-            <select value={certType} onChange={(e) => setCertType(e.target.value as "CQ" | "CO")} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs">
+            <select value={certType} onChange={(e) => setCertType(e.target.value as "CQ" | "CO" | "COA")} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs">
               <option value="CQ">CQ — Chứng nhận Chất lượng</option>
               <option value="CO">CO — Chứng nhận Xuất xứ</option>
+              <option value="COA">COA — Chứng nhận Phân tích (Analysis)</option>
             </select>
             <select value={certQcId} onChange={(e) => setCertQcId(e.target.value)} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs md:col-span-2">
               <option value="">-- Chọn Hồ sơ QC Đạt (PASSED) --</option>
@@ -706,7 +707,9 @@ export function QcModule() {
                     <h2 className="text-lg font-bold text-[#3e5629]">
                       {printPreview.cert.certType === "CQ"
                         ? "CERTIFICATE OF QUALITY / CHỨNG NHẬN CHẤT LƯỢNG (CQ)"
-                        : "CERTIFICATE OF ORIGIN / CHỨNG NHẬN XUẤT XỨ (CO)"}
+                        : printPreview.cert.certType === "COA"
+                          ? "CERTIFICATE OF ANALYSIS / CHỨNG NHẬN PHÂN TÍCH LÔ (COA)"
+                          : "CERTIFICATE OF ORIGIN / CHỨNG NHẬN XUẤT XỨ (CO)"}
                     </h2>
                     <div className="font-mono text-xs font-semibold">
                       No. / Số: {printPreview.cert.code}

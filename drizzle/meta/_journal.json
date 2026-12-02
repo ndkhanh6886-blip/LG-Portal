@@ -50,6 +50,13 @@
       "when": 1796204113482,
       "tag": "0006_numerous_kree",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1796204965904,
+      "tag": "0007_fantastic_mimic",
+      "breakpoints": true
     }
   ]
 }

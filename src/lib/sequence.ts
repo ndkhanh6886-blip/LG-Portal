@@ -20,6 +20,7 @@ export type DocumentPrefix =
   | "LGC"
   | "CQ"
   | "CO"
+  | "COA"
   | "OPP";
 
 /**

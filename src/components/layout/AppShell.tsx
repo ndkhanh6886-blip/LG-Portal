@@ -17,6 +17,7 @@ import {
   Building2,
   PanelLeftClose,
   PanelLeftOpen,
+  Settings,
 } from "lucide-react";
 import { WarehouseModule } from "@/components/warehouse/WarehouseModule";
 import { SalesModule } from "@/components/sales/SalesModule";
@@ -27,6 +28,7 @@ import { QcModule } from "@/components/qc/QcModule";
 import { AccountingModule } from "@/components/accounting/AccountingModule";
 import { LegalModule } from "@/components/legal/LegalModule";
 import { ApplicationModule } from "@/components/app/ApplicationModule";
+import { AdminModule } from "@/components/admin/AdminModule";
 
 export interface NavUserSummary {
   id: string;
@@ -108,6 +110,13 @@ const MODULE_TABS: ModuleTab[] = [
     requiredPermission: "app.ticket.read",
     icon: Cpu,
     phaseNote: "Phase 6 — Demo 6 bước, Đánh giá khả thi R&D, Xử lý sự cố 6 bước",
+  },
+  {
+    key: "admin",
+    label: "Quản trị & Nhân sự",
+    requiredPermission: "admin.users.manage",
+    icon: Settings,
+    phaseNote: "Thông tin Công ty, Tài khoản, Vai trò kiêm nhiệm, Ma trận Phân quyền & Thông báo cá nhân",
   },
 ];
 
@@ -462,6 +471,8 @@ export function AppShell({ user }: { user: NavUserSummary }) {
             <LegalModule />
           ) : activeTab?.key === "app" ? (
             <ApplicationModule />
+          ) : activeTab?.key === "admin" ? (
+            <AdminModule />
           ) : (
             <WarehouseModule />
           )}

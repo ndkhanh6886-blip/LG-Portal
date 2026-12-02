@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { Download, Lock, Plus, RefreshCw, CheckCircle2, AlertTriangle, Trash2 } from "lucide-react";
+import { Download, Lock, Plus, RefreshCw, CheckCircle2, AlertTriangle, Trash2, Printer } from "lucide-react";
+import { DEFAULT_COMPANY_PROFILE, type CompanyProfile } from "@/lib/company-profile";
 
 interface ProductRow {
   id: string;
@@ -120,6 +121,12 @@ export function WarehouseModule() {
   const [deptBalances, setDeptBalances] = useState<DeptBalRow[]>([]);
   const [openPos, setOpenPos] = useState<Array<{ id: string; code: string; supplierName: string }>>([]);
   const [openSos, setOpenSos] = useState<Array<{ id: string; code: string; partnerName: string }>>([]);
+  const [company, setCompany] = useState<CompanyProfile>(DEFAULT_COMPANY_PROFILE);
+  const [printDoc, setPrintDoc] = useState<
+    | { kind: "PN"; doc: ReceiptRow }
+    | { kind: "PG"; doc: SlipRow }
+    | null
+  >(null);
 
   const [searchInput, setSearchInput] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
@@ -165,7 +172,14 @@ export function WarehouseModule() {
   }, [searchInput]);
 
   const loadMeta = useCallback(async () => {
-    const res = await fetch("/api/catalog/locations");
+    const [res, compRes] = await Promise.all([
+      fetch("/api/catalog/locations"),
+      fetch("/api/admin/company"),
+    ]);
+    if (compRes.ok) {
+      const cData = (await compRes.json()) as { profile?: CompanyProfile };
+      if (cData.profile) setCompany(cData.profile);
+    }
     if (!res.ok) return;
     const data = (await res.json()) as { locations: LocationRow[]; departments: DepartmentRow[] };
     setLocations(data.locations);
@@ -987,20 +1001,29 @@ export function WarehouseModule() {
                       {r.items.map((i) => `${i.sku} × ${Number(i.quantity)}`).join(", ")}
                     </div>
                   </div>
-                  {r.status === "PENDING_CONFIRM" ? (
+                  <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      disabled={submitting}
-                      onClick={() => void handleConfirmReceipt(r)}
-                      className="rounded bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800"
+                      onClick={() => setPrintDoc({ kind: "PN", doc: r })}
+                      className="inline-flex items-center gap-1 rounded border border-[#3e5629] px-2 py-0.5 text-[11px] font-semibold text-[#3e5629] hover:bg-[#f4f7f1]"
                     >
-                      Kho xác nhận nhập
+                      <Printer className="h-3 w-3" /> In A4
                     </button>
-                  ) : (
-                    <span className="rounded bg-[#f4f7f1] px-2 py-0.5 text-[11px] font-semibold text-[#3e5629]">
-                      {r.status}
-                    </span>
-                  )}
+                    {r.status === "PENDING_CONFIRM" ? (
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={() => void handleConfirmReceipt(r)}
+                        className="rounded bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800"
+                      >
+                        Kho xác nhận nhập
+                      </button>
+                    ) : (
+                      <span className="rounded bg-[#f4f7f1] px-2 py-0.5 text-[11px] font-semibold text-[#3e5629]">
+                        {r.status}
+                      </span>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -1157,29 +1180,153 @@ export function WarehouseModule() {
                       {s.items.map((i) => `${i.sku} × ${Number(i.quantity)}`).join(", ")}
                     </div>
                   </div>
-                  {s.slipType === "PR_DEPT_ISSUE" && s.status === "ISSUED" ? (
+                  <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      disabled={submitting}
-                      onClick={() =>
-                        void handleDeptAction(
-                          { action: "receive_pg", deliverySlipId: s.id },
-                          `Bộ phận đã xác nhận nhận NVL từ ${s.code}.`
-                        )
-                      }
-                      className="rounded bg-blue-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-800"
+                      onClick={() => setPrintDoc({ kind: "PG", doc: s })}
+                      className="inline-flex items-center gap-1 rounded border border-[#3e5629] px-2 py-0.5 text-[11px] font-semibold text-[#3e5629] hover:bg-[#f4f7f1]"
                     >
-                      Phòng xác nhận nhận
+                      <Printer className="h-3 w-3" /> In PGH A4
                     </button>
-                  ) : (
-                    <span className="rounded bg-[#f4f7f1] px-2 py-0.5 text-[11px] font-semibold text-[#3e5629]">
-                      {s.status}
-                    </span>
-                  )}
+                    {s.slipType === "PR_DEPT_ISSUE" && s.status === "ISSUED" ? (
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={() =>
+                          void handleDeptAction(
+                            { action: "receive_pg", deliverySlipId: s.id },
+                            `Bộ phận đã xác nhận nhận NVL từ ${s.code}.`
+                          )
+                        }
+                        className="rounded bg-blue-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-800"
+                      >
+                        Phòng xác nhận nhận
+                      </button>
+                    ) : (
+                      <span className="rounded bg-[#f4f7f1] px-2 py-0.5 text-[11px] font-semibold text-[#3e5629]">
+                        {s.status}
+                      </span>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
           </div>
+
+          {/* Official A4 Print Preview for PN / PGH */}
+          {printDoc && (
+            <div className="col-span-full rounded-xl border-2 border-[#3e5629] bg-white p-6 shadow-sm">
+              <div className="no-print mb-4 flex items-center justify-between border-b border-[#eef2ea] pb-2">
+                <span className="text-xs font-bold text-[#3e5629]">
+                  Bản xem trước In A4 — {printDoc.kind === "PG" ? "Phiếu Giao Hàng (PGH)" : "Phiếu Nhập Kho (PN)"}{" "}
+                  {printDoc.doc.code}
+                </span>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-1 rounded bg-[#3e5629] px-3 py-1 text-xs font-semibold text-white"
+                  >
+                    <Printer className="h-3.5 w-3.5" /> In / Lưu PDF
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPrintDoc(null)}
+                    className="rounded border border-[#dce3d5] px-3 py-1 text-xs"
+                  >
+                    Đóng
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-4 text-xs text-[#121826]">
+                <div className="flex items-start justify-between border-b-2 border-[#3e5629] pb-3">
+                  <div>
+                    <div className="text-base font-bold text-[#3e5629]">{company.companyNameVi}</div>
+                    <div className="text-[11px] text-[#526071]">
+                      MST: {company.taxCode} • Trụ sở: {company.headOfficeAddress}
+                    </div>
+                    <div className="text-[11px] text-[#526071]">
+                      Nhà máy: {company.factoryAddress} • Hotline: {company.hotline}
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div className="text-base font-bold text-[#3e5629]">
+                      {printDoc.kind === "PG" ? "PHIẾU GIAO HÀNG (PGH)" : "PHIẾU NHẬP KHO (PN)"}
+                    </div>
+                    <div className="font-mono font-semibold">Số: {printDoc.doc.code}</div>
+                    <div className="text-[11px] text-[#526071]">
+                      Ngày:{" "}
+                      {printDoc.kind === "PG"
+                        ? printDoc.doc.deliveryDate
+                        : printDoc.doc.receiptDate}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap justify-between gap-2">
+                  <div>
+                    <strong>Kho thực hiện:</strong> {printDoc.doc.locationName}
+                  </div>
+                  <div>
+                    <strong>Loại phiếu:</strong>{" "}
+                    {printDoc.kind === "PG"
+                      ? printDoc.doc.targetDepartmentName
+                        ? `Xuất nội bộ → ${printDoc.doc.targetDepartmentName}`
+                        : "Phiếu giao hàng khách hàng (SO)"
+                      : (PN_TYPE_LABELS[printDoc.doc.receiptType] ?? printDoc.doc.receiptType)}
+                  </div>
+                </div>
+
+                <table className="w-full border-collapse border border-[#dce3d5] text-xs">
+                  <thead className="bg-[#f4f7f1] text-[#3e5629]">
+                    <tr>
+                      <th className="border border-[#dce3d5] px-2 py-1.5 text-center">STT</th>
+                      <th className="border border-[#dce3d5] px-2 py-1.5">Mã hàng (SKU)</th>
+                      <th className="border border-[#dce3d5] px-2 py-1.5">Tên thiết bị / Vật tư</th>
+                      <th className="border border-[#dce3d5] px-2 py-1.5">Số Lô (Lot)</th>
+                      <th className="border border-[#dce3d5] px-2 py-1.5 text-right">Số lượng</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {printDoc.doc.items.map((it, i) => (
+                      <tr key={i}>
+                        <td className="border border-[#dce3d5] px-2 py-1.5 text-center">{i + 1}</td>
+                        <td className="border border-[#dce3d5] px-2 py-1.5 font-mono">{it.sku}</td>
+                        <td className="border border-[#dce3d5] px-2 py-1.5">{it.productName}</td>
+                        <td className="border border-[#dce3d5] px-2 py-1.5 font-mono">
+                          {it.lotCode || "—"}
+                        </td>
+                        <td className="border border-[#dce3d5] px-2 py-1.5 text-right font-mono font-semibold">
+                          {Number(it.quantity)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+
+                <div className="grid grid-cols-3 gap-4 pt-6 text-center">
+                  <div>
+                    <div className="font-bold">Người lập phiếu</div>
+                    <div className="text-[10px] italic text-[#526071]">(Ký, ghi rõ họ tên)</div>
+                    <div className="h-14" />
+                  </div>
+                  <div>
+                    <div className="font-bold">Thủ kho</div>
+                    <div className="text-[10px] italic text-[#526071]">(Ký, ghi rõ họ tên)</div>
+                    <div className="h-14" />
+                  </div>
+                  <div>
+                    <div className="font-bold">
+                      {printDoc.kind === "PG" ? "Người nhận hàng / KH" : "Người giao hàng"}
+                    </div>
+                    <div className="text-[10px] italic text-[#526071]">(Ký, ghi rõ họ tên)</div>
+                    <div className="h-14" />
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
