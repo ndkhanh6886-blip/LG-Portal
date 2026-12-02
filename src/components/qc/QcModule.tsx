@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { RefreshCw, CheckCircle2, AlertTriangle, ShieldCheck } from "lucide-react";
+import { RefreshCw, CheckCircle2, AlertTriangle, ShieldCheck, Printer, Award, Tag } from "lucide-react";
 
 interface LsxOption {
   id: string;
@@ -43,6 +43,25 @@ interface RmaRow {
   decision: string;
 }
 
+interface CertRow {
+  id: string;
+  code: string;
+  certType: "CQ" | "CO";
+  qcCode: string;
+  hwStatus: string;
+  swStatus: string;
+  perfStatus: string;
+  sku: string;
+  productName: string;
+  lotCode: string;
+  serialNo: string;
+  manufactureDate: string;
+  originCountry: string;
+  standardApplied: string;
+  issuedByName: string;
+  issuedAt: string;
+}
+
 interface SoOption {
   id: string;
   code: string;
@@ -56,7 +75,7 @@ interface LocationOption {
 }
 
 export function QcModule() {
-  const [subTab, setSubTab] = useState<"fg" | "rma">("fg");
+  const [subTab, setSubTab] = useState<"fg" | "rma" | "certs">("fg");
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -67,6 +86,7 @@ export function QcModule() {
   const [rmaList, setRmaList] = useState<RmaRow[]>([]);
   const [rmaOrders, setRmaOrders] = useState<SoOption[]>([]);
   const [locations, setLocations] = useState<LocationOption[]>([]);
+  const [certs, setCerts] = useState<CertRow[]>([]);
 
   const [selLsxId, setSelLsxId] = useState("");
   const [inspQty, setInspQty] = useState("5");
@@ -79,33 +99,48 @@ export function QcModule() {
   const [rmaPassQty, setRmaPassQty] = useState("1");
   const [rmaDecision, setRmaDecision] = useState("RESTOCK_APPROVED");
 
+  // CO / CQ form
+  const [certType, setCertType] = useState<"CQ" | "CO">("CQ");
+  const [certQcId, setCertQcId] = useState("");
+  const [certSerial, setCertSerial] = useState("");
+  const [certStd, setCertStd] = useState("ISO 13485:2016 / TCCS Loc Giang Science");
+  const [printPreview, setPrintPreview] = useState<{ mode: "CERT" | "LABEL"; cert: CertRow } | null>(
+    null
+  );
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [lsxRes, qcRes, rmaRes, soRes, locRes] = await Promise.all([
+      const [lsxRes, qcRes, rmaRes, soRes, locRes, certRes] = await Promise.all([
         fetch("/api/production/orders?pageSize=50"),
         fetch("/api/qc/inspections?pageSize=30"),
         fetch("/api/qc/rma"),
         fetch("/api/sales/orders?orderType=RETURN_RMA&pageSize=50"),
         fetch("/api/catalog/locations"),
+        fetch("/api/qc/certificates"),
       ]);
-      const [lsxData, qcData, rmaData, soData, locData] = await Promise.all([
+      const [lsxData, qcData, rmaData, soData, locData, certData] = await Promise.all([
         lsxRes.json(),
         qcRes.json(),
         rmaRes.json(),
         soRes.json(),
         locRes.json(),
+        certRes.json(),
       ]);
       const eligibleLsx = ((lsxData.items ?? []) as LsxOption[]).filter((x) =>
         ["ASSEMBLED", "IN_QC", "PARTIAL_STOCKED"].includes(x.stageStatus)
       );
+      const passedQc = ((qcData.items ?? []) as QcRow[]).filter((q) => q.overallResult === "PASSED");
       setLsxList(eligibleLsx);
       setQcList(qcData.items ?? []);
       setRmaList(rmaData.items ?? []);
       setRmaOrders(soData.items ?? []);
       setLocations(locData.locations ?? []);
+      setCerts(certData.items ?? []);
+
       if (eligibleLsx[0]) setSelLsxId((prev) => prev || eligibleLsx[0]!.id);
+      if (passedQc[0]) setCertQcId((prev) => prev || passedQc[0]!.id);
       if (soData.items?.[0]) setSelRmaSoId((prev) => prev || soData.items[0].id);
       if (locData.locations?.[0]) setRmaLocId((prev) => prev || locData.locations[0].id);
     } catch {
@@ -144,32 +179,37 @@ export function QcModule() {
     }
   }
 
+  async function triggerSafePrint() {
+    // Wait for brand logo decode before printing (lesson from ABT commit 3d4a1439)
+    const imgs = Array.from(document.querySelectorAll<HTMLImageElement>(".print-only img"));
+    await Promise.all(imgs.map((img) => img.decode().catch(() => undefined)));
+    window.print();
+  }
+
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#dce3d5] pb-2">
-        <div className="flex gap-1.5">
-          <button
-            type="button"
-            onClick={() => setSubTab("fg")}
-            className={`rounded-md px-3 py-1.5 text-xs font-semibold ${
-              subTab === "fg"
-                ? "bg-[#3e5629] text-white"
-                : "border border-[#dce3d5] bg-white text-[#526071]"
-            }`}
-          >
-            QC Thành phẩm &amp; Bàn giao PN (CB19/CB20)
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab("rma")}
-            className={`rounded-md px-3 py-1.5 text-xs font-semibold ${
-              subTab === "rma"
-                ? "bg-[#3e5629] text-white"
-                : "border border-[#dce3d5] bg-white text-[#526071]"
-            }`}
-          >
-            QC Hàng khách trả TRƯỚC khi nhập kho (RMA)
-          </button>
+      <div className="no-print flex flex-wrap items-center justify-between gap-2 border-b border-[#dce3d5] pb-2">
+        <div className="flex flex-wrap gap-1.5">
+          {(
+            [
+              ["fg", "QC Thành phẩm & Bàn giao PN (CB19/CB20)"],
+              ["rma", "QC Hàng khách trả TRƯỚC khi nhập kho (RMA)"],
+              ["certs", "Tem nhãn Thiết bị & Chứng chỉ CO / CQ"],
+            ] as const
+          ).map(([k, label]) => (
+            <button
+              key={k}
+              type="button"
+              onClick={() => setSubTab(k)}
+              className={`rounded-md px-3 py-1.5 text-xs font-semibold ${
+                subTab === k
+                  ? "bg-[#3e5629] text-white"
+                  : "border border-[#dce3d5] bg-white text-[#526071]"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
         </div>
 
         <button
@@ -183,20 +223,21 @@ export function QcModule() {
       </div>
 
       {error && (
-        <div role="alert" className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+        <div role="alert" className="no-print flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
           <AlertTriangle className="h-4 w-4 shrink-0" />
           <span>{error}</span>
         </div>
       )}
       {notice && (
-        <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
+        <div className="no-print flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
           <CheckCircle2 className="h-4 w-4 shrink-0" />
           <span>{notice}</span>
         </div>
       )}
 
+      {/* SUB-TAB 1: QC FINISHED GOODS */}
       {subTab === "fg" && (
-        <div className="space-y-3">
+        <div className="no-print space-y-3">
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -278,8 +319,9 @@ export function QcModule() {
         </div>
       )}
 
+      {/* SUB-TAB 2: RMA PRE-STOCK QC */}
       {subTab === "rma" && (
-        <div className="space-y-3">
+        <div className="no-print space-y-3">
           <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
             <strong>Quy trình bắt buộc Lộc Giang:</strong> Hàng khách trả (SO loại Hàng trả) phải
             qua QC đánh giá chất lượng <strong>TRƯỚC khi nhập kho</strong>. Chỉ số lượng Đạt mới
@@ -361,6 +403,216 @@ export function QcModule() {
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {/* SUB-TAB 3: DEVICE LABELS & OFFICIAL CO / CQ */}
+      {subTab === "certs" && (
+        <div className="space-y-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Ho_Chi_Minh" }).format(
+                new Date()
+              );
+              void apiPost(
+                "/api/qc/certificates",
+                {
+                  certType,
+                  qcRecordId: certQcId,
+                  serialNo: certSerial,
+                  manufactureDate: today,
+                  standardApplied: certStd,
+                },
+                `Đã cấp chứng chỉ ${certType} chính thức gắn hồ sơ QC đạt.`
+              );
+              setCertSerial("");
+            }}
+            className="no-print grid gap-2 rounded-xl border border-[#dce3d5] bg-white p-3.5 md:grid-cols-6"
+          >
+            <select value={certType} onChange={(e) => setCertType(e.target.value as "CQ" | "CO")} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs">
+              <option value="CQ">CQ — Chứng nhận Chất lượng</option>
+              <option value="CO">CO — Chứng nhận Xuất xứ</option>
+            </select>
+            <select value={certQcId} onChange={(e) => setCertQcId(e.target.value)} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs md:col-span-2">
+              <option value="">-- Chọn Hồ sơ QC Đạt (PASSED) --</option>
+              {qcList
+                .filter((q) => q.overallResult === "PASSED")
+                .map((q) => (
+                  <option key={q.id} value={q.id}>
+                    {q.code} — {q.sku} (Lot {q.lotCode})
+                  </option>
+                ))}
+            </select>
+            <input value={certSerial} onChange={(e) => setCertSerial(e.target.value)} placeholder="Số Serial thiết bị (VD: SN-26-001)" className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs uppercase" />
+            <input value={certStd} onChange={(e) => setCertStd(e.target.value)} placeholder="Tiêu chuẩn áp dụng" className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs" />
+            <button type="submit" disabled={submitting || !certQcId} className="inline-flex items-center justify-center gap-1 rounded-md bg-[#3e5629] px-3 py-1.5 text-xs font-semibold text-white">
+              <Award className="h-3.5 w-3.5" /> Cấp {certType}
+            </button>
+          </form>
+
+          <div className="no-print overflow-x-auto rounded-xl border border-[#dce3d5] bg-white">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-[#dce3d5] bg-[#f4f7f1] text-[#3e5629]">
+                <tr>
+                  <th className="px-3 py-2">Mã CO/CQ</th>
+                  <th className="px-3 py-2">Thiết bị (SKU)</th>
+                  <th className="px-3 py-2">Lot / Serial</th>
+                  <th className="px-3 py-2">Hồ sơ QC</th>
+                  <th className="px-3 py-2">Ngày SX</th>
+                  <th className="px-3 py-2 text-right">In Tem nhãn / CO-CQ</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#eef2ea]">
+                {certs.map((c) => (
+                  <tr key={c.id}>
+                    <td className="px-3 py-2 font-mono font-bold text-[#3e5629]">{c.code}</td>
+                    <td className="px-3 py-2">{c.sku} — {c.productName}</td>
+                    <td className="px-3 py-2 font-mono text-[11px]">
+                      {c.lotCode}{c.serialNo ? ` / ${c.serialNo}` : ""}
+                    </td>
+                    <td className="px-3 py-2 font-mono text-[11px]">{c.qcCode}</td>
+                    <td className="px-3 py-2 font-mono text-[11px]">{c.manufactureDate}</td>
+                    <td className="px-3 py-2 text-right">
+                      <div className="inline-flex gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setPrintPreview({ mode: "LABEL", cert: c })}
+                          className="inline-flex items-center gap-1 rounded border border-[#3e5629] px-2 py-0.5 text-[11px] font-medium text-[#3e5629] hover:bg-[#f4f7f1]"
+                        >
+                          <Tag className="h-3 w-3" /> Tem nhãn
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPrintPreview({ mode: "CERT", cert: c })}
+                          className="inline-flex items-center gap-1 rounded bg-[#3e5629] px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-[#2f431f]"
+                        >
+                          <Printer className="h-3 w-3" /> In {c.certType}
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Isolated Print Preview Area (CSP-safe & logo decode-safe) */}
+          {printPreview && (
+            <div className="rounded-xl border-2 border-[#3e5629] bg-white p-6">
+              <div className="no-print mb-4 flex items-center justify-between border-b border-[#eef2ea] pb-2">
+                <span className="text-xs font-bold text-[#3e5629]">
+                  Bản xem trước in ({printPreview.mode === "LABEL" ? "Tem nhãn thiết bị" : `Chứng chỉ ${printPreview.cert.certType} A4 Song ngữ`})
+                </span>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void triggerSafePrint()}
+                    className="inline-flex items-center gap-1 rounded-md bg-[#3e5629] px-3 py-1 text-xs font-semibold text-white"
+                  >
+                    <Printer className="h-3.5 w-3.5" /> In / Xuất PDF
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPrintPreview(null)}
+                    className="rounded-md border border-[#dce3d5] px-3 py-1 text-xs"
+                  >
+                    Đóng
+                  </button>
+                </div>
+              </div>
+
+              {printPreview.mode === "LABEL" ? (
+                <div className="print-only mx-auto max-w-sm rounded-lg border-2 border-[#121826] p-4 text-xs">
+                  <div className="flex items-center justify-between border-b border-[#121826] pb-2">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src="/brand/logo-green-whitebg.png"
+                      alt="Loc Giang Science"
+                      className="h-8 w-auto object-contain"
+                    />
+                    <span className="font-mono text-[10px] font-bold">MADE IN VIETNAM</span>
+                  </div>
+                  <div className="mt-2 font-bold text-[#121826]">{printPreview.cert.productName}</div>
+                  <div className="mt-1 grid grid-cols-2 gap-1 font-mono text-[11px]">
+                    <div>MODEL: {printPreview.cert.sku}</div>
+                    <div>MFG: {printPreview.cert.manufactureDate}</div>
+                    <div>LOT: {printPreview.cert.lotCode}</div>
+                    <div>S/N: {printPreview.cert.serialNo || "N/A"}</div>
+                  </div>
+                  <div className="mt-2 border-t border-dashed border-[#526071] pt-1.5 text-[10px] text-[#526071]">
+                    Cert: {printPreview.cert.code} • QC: {printPreview.cert.qcCode} • Hotline: (+84) 963 160 771
+                  </div>
+                </div>
+              ) : (
+                <div className="print-only mx-auto max-w-2xl space-y-4 text-xs text-[#121826]">
+                  <div className="flex items-center justify-between border-b-2 border-[#3e5629] pb-3">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src="/brand/logo-green-whitebg.png"
+                      alt="Loc Giang Science Co., Ltd."
+                      className="h-12 w-auto object-contain"
+                    />
+                    <div className="text-right text-[11px] text-[#526071]">
+                      <div className="font-bold text-[#121826]">LOC GIANG SCIENCE CO., LTD.</div>
+                      <div>HO: 53 Street 26, An Lac Ward, Ho Chi Minh City</div>
+                      <div>Factory: Loc Giang Industrial Park, Tay Ninh Province</div>
+                      <div>Hotline: (+84) 963 160 771 • info@locgiangscience.com</div>
+                    </div>
+                  </div>
+
+                  <div className="text-center">
+                    <h2 className="text-lg font-bold text-[#3e5629]">
+                      {printPreview.cert.certType === "CQ"
+                        ? "CERTIFICATE OF QUALITY / CHỨNG NHẬN CHẤT LƯỢNG (CQ)"
+                        : "CERTIFICATE OF ORIGIN / CHỨNG NHẬN XUẤT XỨ (CO)"}
+                    </h2>
+                    <div className="font-mono text-xs font-semibold">
+                      No. / Số: {printPreview.cert.code}
+                    </div>
+                  </div>
+
+                  <table className="w-full border border-[#dce3d5] text-xs">
+                    <tbody className="divide-y divide-[#dce3d5]">
+                      <tr>
+                        <td className="w-44 bg-[#f4f7f1] px-3 py-1.5 font-semibold">Product / Thiết bị</td>
+                        <td className="px-3 py-1.5 font-semibold">{printPreview.cert.productName} ({printPreview.cert.sku})</td>
+                      </tr>
+                      <tr>
+                        <td className="bg-[#f4f7f1] px-3 py-1.5 font-semibold">Lot / Serial No.</td>
+                        <td className="px-3 py-1.5 font-mono">{printPreview.cert.lotCode} / {printPreview.cert.serialNo || "N/A"}</td>
+                      </tr>
+                      <tr>
+                        <td className="bg-[#f4f7f1] px-3 py-1.5 font-semibold">Mfg Date / Origin</td>
+                        <td className="px-3 py-1.5">{printPreview.cert.manufactureDate} • {printPreview.cert.originCountry}</td>
+                      </tr>
+                      <tr>
+                        <td className="bg-[#f4f7f1] px-3 py-1.5 font-semibold">Standard / Tiêu chuẩn</td>
+                        <td className="px-3 py-1.5">{printPreview.cert.standardApplied}</td>
+                      </tr>
+                      <tr>
+                        <td className="bg-[#f4f7f1] px-3 py-1.5 font-semibold">QC Verification ({printPreview.cert.qcCode})</td>
+                        <td className="px-3 py-1.5 font-semibold text-emerald-700">
+                          Hardware: {printPreview.cert.hwStatus} • Software: {printPreview.cert.swStatus} • Performance: {printPreview.cert.perfStatus}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+
+                  <div className="grid grid-cols-2 pt-8 text-center text-xs">
+                    <div>
+                      <div className="font-semibold">Quality Control Engineer / Kỹ sư QC</div>
+                      <div className="mt-12 font-semibold">{printPreview.cert.issuedByName}</div>
+                    </div>
+                    <div>
+                      <div className="font-semibold">Quality Assurance Representative / Đại diện Chất lượng</div>
+                      <div className="mt-12 text-[#526071]">Loc Giang Science Co., Ltd.</div>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>

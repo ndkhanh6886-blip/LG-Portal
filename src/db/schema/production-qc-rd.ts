@@ -148,9 +148,22 @@ export const rdProjects = pgTable(
     id: uuid("id").defaultRandom().primaryKey(),
     code: varchar("code", { length: 48 }).notNull(),
     title: text("title").notNull(),
+    targetProductId: uuid("target_product_id").references(() => products.id, { onDelete: "restrict" }),
     currentStep: integer("current_step").notNull().default(1),
     /** PROPOSED | FEASIBILITY | PLANNING | APPROVED | RESEARCHING | THEORY_REPORT | NVL_REQUEST | EXPERIMENTING | EXP_REPORT | COMPLETED | CANCELED */
     status: varchar("status", { length: 24 }).notNull().default("PROPOSED"),
+    /** NOT_READY | READY_FOR_TRANSFER | TRANSFERRED */
+    transferStatus: varchar("transfer_status", { length: 24 }).notNull().default("NOT_READY"),
+    transferChecklistJson: jsonb("transfer_checklist_json")
+      .$type<{
+        bomFinalized?: boolean;
+        sopAssemblyReady?: boolean;
+        qcSpecReady?: boolean;
+        legalDossierReady?: boolean;
+        salesAppReady?: boolean;
+      }>()
+      .notNull()
+      .default({}),
     leadUserId: uuid("lead_user_id").references(() => users.id, { onDelete: "restrict" }),
     notes: text("notes"),
     version: integer("version").notNull().default(1),
@@ -177,6 +190,10 @@ export const rdProjectSteps = pgTable(
     stepName: text("step_name").notNull(),
     ownerRole: varchar("owner_role", { length: 32 }).notNull(),
     status: varchar("status", { length: 24 }).notNull().default("PENDING"),
+    /** PENDING | APPROVED | REVISION_REQUIRED */
+    reviewDecision: varchar("review_decision", { length: 24 }).notNull().default("PENDING"),
+    reviewedBy: uuid("reviewed_by").references(() => users.id, { onDelete: "restrict" }),
+    reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
     completedBy: uuid("completed_by").references(() => users.id, { onDelete: "restrict" }),
     completedAt: timestamp("completed_at", { withTimezone: true }),
     summary: text("summary"),
@@ -184,5 +201,44 @@ export const rdProjectSteps = pgTable(
   (t) => [
     uniqueIndex("rd_proj_step_uq").on(t.rdProjectId, t.stepNo),
     index("rd_proj_steps_proj_idx").on(t.rdProjectId),
+  ]
+);
+
+/**
+ * Official Device Certificates (CO - Certificate of Origin & CQ - Certificate of Quality)
+ * issued strictly from PASSED QC records with full Lot/Serial traceability.
+ */
+export const deviceCertificates = pgTable(
+  "device_certificates",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    code: varchar("code", { length: 48 }).notNull(),
+    /** CQ | CO */
+    certType: varchar("cert_type", { length: 8 }).notNull(),
+    qcRecordId: uuid("qc_record_id")
+      .notNull()
+      .references(() => qcRecords.id, { onDelete: "restrict" }),
+    productId: uuid("product_id")
+      .notNull()
+      .references(() => products.id, { onDelete: "restrict" }),
+    lotCode: varchar("lot_code", { length: 80 }).notNull(),
+    serialNo: varchar("serial_no", { length: 80 }).notNull().default(""),
+    manufactureDate: date("manufacture_date").notNull(),
+    originCountry: varchar("origin_country", { length: 64 }).notNull().default("Vietnam"),
+    standardApplied: text("standard_applied")
+      .notNull()
+      .default("ISO 13485:2016 / TCCS Loc Giang Science"),
+    /** ISSUED | REVOKED */
+    status: varchar("status", { length: 16 }).notNull().default("ISSUED"),
+    issuedBy: uuid("issued_by")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    issuedAt: timestamp("issued_at", { withTimezone: true }).notNull().defaultNow(),
+    notes: text("notes"),
+    version: integer("version").notNull().default(1),
+  },
+  (t) => [
+    uniqueIndex("device_certs_code_uq").on(t.code),
+    index("device_certs_qc_idx").on(t.qcRecordId),
   ]
 );

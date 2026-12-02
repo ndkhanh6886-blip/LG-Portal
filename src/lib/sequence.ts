@@ -17,7 +17,9 @@ export type DocumentPrefix =
   | "LEG"
   | "APP"
   | "LOT"
-  | "LGC";
+  | "LGC"
+  | "CQ"
+  | "CO";
 
 /**
  * Formats current period YYMM in Asia/Ho_Chi_Minh (UTC+7).

@@ -15,6 +15,13 @@
       "when": 1796200587451,
       "tag": "0001_petite_leech",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796201084308,
+      "tag": "0002_careful_puff_adder",
+      "breakpoints": true
     }
   ]
 }
