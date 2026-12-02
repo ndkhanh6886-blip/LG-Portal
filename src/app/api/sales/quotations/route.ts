@@ -98,10 +98,16 @@ export async function GET(req: NextRequest) {
             productId: quotationItems.productId,
             sku: products.sku,
             productName: products.name,
+            manufacturer: products.manufacturer,
+            originCountry: products.originCountry,
+            warrantyMonths: products.warrantyMonths,
+            specs: products.specs,
+            standardAccessories: products.standardAccessories,
             unit: quotationItems.unit,
             quantity: quotationItems.quantity,
             unitPrice: quotationItems.unitPrice,
             lineTotal: quotationItems.lineTotal,
+            notes: quotationItems.notes,
           })
           .from(quotationItems)
           .innerJoin(products, eq(quotationItems.productId, products.id))

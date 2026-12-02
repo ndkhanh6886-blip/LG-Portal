@@ -30,7 +30,11 @@ export const products = pgTable(
     unit: varchar("unit", { length: 32 }).notNull().default("Cái"),
     minStockQty: numeric("min_stock_qty", { precision: 18, scale: 4 }).notNull().default("0"),
     defaultPrice: numeric("default_price", { precision: 18, scale: 2 }).notNull().default("0"),
+    manufacturer: varchar("manufacturer", { length: 160 }),
+    originCountry: varchar("origin_country", { length: 100 }),
+    warrantyMonths: integer("warranty_months").notNull().default(12),
     specs: text("specs"),
+    standardAccessories: text("standard_accessories"),
     isActive: boolean("is_active").notNull().default(true),
     version: integer("version").notNull().default(1),
     createdBy: uuid("created_by")

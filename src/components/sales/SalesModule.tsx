@@ -33,6 +33,24 @@ interface ProductRow {
   name: string;
   unit: string;
   defaultPrice: string;
+  manufacturer?: string | null;
+  originCountry?: string | null;
+  warrantyMonths?: number;
+  specs?: string | null;
+  standardAccessories?: string | null;
+}
+
+interface DocLineDetail {
+  sku: string;
+  productName: string;
+  manufacturer?: string | null;
+  originCountry?: string | null;
+  warrantyMonths?: number;
+  specs?: string | null;
+  standardAccessories?: string | null;
+  unit?: string;
+  quantity: string;
+  unitPrice: string;
 }
 
 interface QuotationRow {
@@ -44,7 +62,7 @@ interface QuotationRow {
   vatAmount: string;
   grandTotal: string;
   status: string;
-  items: Array<{ sku: string; productName: string; quantity: string; unitPrice: string }>;
+  items: DocLineDetail[];
 }
 
 interface SalesOrderRow {
@@ -55,10 +73,28 @@ interface SalesOrderRow {
   approvalStatus: string;
   fulfillmentStatus: string;
   isLocked: boolean;
+  subtotal?: string;
+  vatRate?: string;
+  vatAmount?: string;
   grandTotal: string;
+  notes?: string | null;
   version: number;
-  items: Array<{ sku: string; productName: string; quantity: string; unitPrice: string }>;
+  items: DocLineDetail[];
 }
+
+const APPROVAL_LABELS: Record<string, { label: string; cls: string }> = {
+  NOT_REQUIRED: { label: "Không cần duyệt", cls: "bg-slate-100 text-slate-600" },
+  PENDING: { label: "Chờ Quản lý duyệt", cls: "bg-amber-100 text-amber-800" },
+  APPROVED: { label: "Đã duyệt", cls: "bg-emerald-100 text-emerald-800" },
+  REJECTED: { label: "Bị từ chối", cls: "bg-red-100 text-red-700" },
+};
+
+const FULFILL_LABELS: Record<string, { label: string; cls: string }> = {
+  UNDELIVERED: { label: "Chưa giao hàng", cls: "bg-blue-50 text-blue-700" },
+  PARTIAL: { label: "Giao một phần", cls: "bg-amber-50 text-amber-800" },
+  DELIVERED: { label: "Đã giao đủ (Khóa)", cls: "bg-emerald-100 text-emerald-800" },
+  CANCELED: { label: "Đã hủy", cls: "bg-red-100 text-red-700" },
+};
 
 interface PipelineStepLog {
   id: string;
@@ -197,6 +233,7 @@ export function SalesModule() {
   const [docVat, setDocVat] = useState("10");
   const [soType, setSoType] = useState("STANDARD");
   const [printQt, setPrintQt] = useState<QuotationRow | null>(null);
+  const [printSo, setPrintSo] = useState<SalesOrderRow | null>(null);
 
   // Pipeline Opportunity creation form (Bước 1 — Tìm hiểu thông tin)
   const [oppTitle, setOppTitle] = useState("");
@@ -596,7 +633,28 @@ export function SalesModule() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#eef2ea]">
-                {orders.map((o) => (
+                {orders.map((o) => {
+                  const appBadge = APPROVAL_LABELS[o.approvalStatus] ?? {
+                    label: o.approvalStatus,
+                    cls: "bg-slate-100 text-slate-600",
+                  };
+                  const fulBadge =
+                    o.orderType === "RETURN_RMA" && o.fulfillmentStatus === "UNDELIVERED"
+                      ? { label: "Chờ QC kiểm định RMA", cls: "bg-amber-100 text-amber-800" }
+                      : (FULFILL_LABELS[o.fulfillmentStatus] ?? {
+                          label: o.fulfillmentStatus,
+                          cls: "bg-slate-100 text-slate-600",
+                        });
+                  const canCreateLsx =
+                    o.fulfillmentStatus === "UNDELIVERED" &&
+                    o.orderType !== "RETURN_RMA" &&
+                    o.approvalStatus !== "PENDING" &&
+                    o.approvalStatus !== "REJECTED";
+                  const canCancel =
+                    !o.isLocked &&
+                    o.fulfillmentStatus === "UNDELIVERED";
+
+                  return (
                   <tr key={o.id} className="hover:bg-[#f8faf6]">
                     <td className="px-3 py-2 font-mono font-semibold">{o.code}</td>
                     <td className="px-3 py-2">
@@ -606,14 +664,30 @@ export function SalesModule() {
                       </div>
                     </td>
                     <td className="px-3 py-2">{ORDER_TYPE_LABELS[o.orderType] ?? o.orderType}</td>
-                    <td className="px-3 py-2 text-[11px]">
-                      {o.approvalStatus} • {o.fulfillmentStatus}
+                    <td className="px-3 py-2">
+                      <div className="flex flex-wrap gap-1">
+                        {o.approvalStatus !== "NOT_REQUIRED" && (
+                          <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${appBadge.cls}`}>
+                            {appBadge.label}
+                          </span>
+                        )}
+                        <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${fulBadge.cls}`}>
+                          {fulBadge.label}
+                        </span>
+                      </div>
                     </td>
                     <td className="px-3 py-2 text-right font-mono font-semibold">
                       {Number(o.grandTotal).toLocaleString("vi-VN")} đ
                     </td>
                     <td className="px-3 py-2 text-right">
                       <div className="inline-flex flex-wrap justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setPrintSo(o)}
+                          className="inline-flex items-center gap-1 rounded border border-[#3e5629] px-2 py-0.5 text-[11px] font-semibold text-[#3e5629] hover:bg-[#f4f7f1]"
+                        >
+                          <Printer className="h-3 w-3" /> Xem / In
+                        </button>
                         {o.approvalStatus === "PENDING" && (
                           <>
                             <button
@@ -650,7 +724,7 @@ export function SalesModule() {
                             </button>
                           </>
                         )}
-                        {o.fulfillmentStatus === "UNDELIVERED" && o.orderType !== "RETURN_RMA" && (
+                        {canCreateLsx && (
                           <button
                             type="button"
                             disabled={submitting}
@@ -667,28 +741,153 @@ export function SalesModule() {
                             Lập LSX
                           </button>
                         )}
-                        <button
-                          type="button"
-                          disabled={submitting}
-                          onClick={() =>
-                            void apiAction(
-                              "/api/sales/orders",
-                              "POST",
-                              { mode: "duplicate", sourceOrderId: o.id },
-                              `Đã nhân đôi ${o.code} thành mã SO mới.`
-                            )
-                          }
-                          className="inline-flex items-center gap-1 rounded border border-[#dce3d5] px-2 py-0.5 text-[11px] hover:bg-[#f4f7f1]"
-                        >
-                          <Copy className="h-3 w-3" /> Nhân đôi
-                        </button>
+                        {canCancel && (
+                          <button
+                            type="button"
+                            disabled={submitting}
+                            onClick={() => {
+                              const reason = window.prompt(`Nhập lý do hủy đơn ${o.code}:`);
+                              if (!reason || reason.trim().length < 2) return;
+                              void apiAction(
+                                `/api/sales/orders/${o.id}`,
+                                "PATCH",
+                                { action: "cancel", version: o.version, reason: reason.trim() },
+                                `Đã hủy đơn ${o.code}.`
+                              );
+                            }}
+                            className="rounded border border-red-200 px-2 py-0.5 text-[11px] text-red-700 hover:bg-red-50"
+                          >
+                            Hủy
+                          </button>
+                        )}
+                        {o.orderType !== "RETURN_RMA" && (
+                          <button
+                            type="button"
+                            disabled={submitting}
+                            title="Tạo đơn hàng mới lặp lại cùng danh mục hàng của đơn này"
+                            onClick={() =>
+                              void apiAction(
+                                "/api/sales/orders",
+                                "POST",
+                                { mode: "duplicate", sourceOrderId: o.id },
+                                `Đã nhân đôi ${o.code} thành mã SO mới.`
+                              )
+                            }
+                            className="inline-flex items-center gap-1 rounded border border-[#dce3d5] px-2 py-0.5 text-[11px] hover:bg-[#f4f7f1]"
+                          >
+                            <Copy className="h-3 w-3" /> Nhân đôi
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
+
+          {/* Official A4 Sales Order Detail / Print Preview */}
+          {printSo && (
+            <div className="rounded-xl border-2 border-[#3e5629] bg-white p-6 shadow-sm">
+              <div className="no-print mb-4 flex items-center justify-between border-b border-[#eef2ea] pb-2">
+                <span className="text-xs font-bold text-[#3e5629]">
+                  Chi tiết &amp; Bản in A4 — Đơn hàng {printSo.code} ({ORDER_TYPE_LABELS[printSo.orderType] ?? printSo.orderType})
+                </span>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-1 rounded bg-[#3e5629] px-3 py-1 text-xs font-semibold text-white"
+                  >
+                    <Printer className="h-3.5 w-3.5" /> In / Lưu PDF
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPrintSo(null)}
+                    className="rounded border border-[#dce3d5] px-3 py-1 text-xs"
+                  >
+                    Đóng
+                  </button>
+                </div>
+              </div>
+              <div className="space-y-3 text-xs text-[#121826]">
+                <div className="flex items-start justify-between border-b-2 border-[#3e5629] pb-2">
+                  <div>
+                    <div className="text-base font-bold text-[#3e5629]">CÔNG TY TNHH KHOA HỌC LỘC GIANG</div>
+                    <div className="text-[11px] text-[#526071]">
+                      53 Đường 26, P. An Lạc, TP.HCM • Hotline: (+84) 963 160 771
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div className="text-base font-bold text-[#3e5629]">XÁC NHẬN ĐƠN HÀNG (SO)</div>
+                    <div className="font-mono font-semibold">Số: {printSo.code}</div>
+                  </div>
+                </div>
+                <div className="flex flex-wrap justify-between gap-2">
+                  <div><strong>Khách hàng:</strong> {printSo.partnerName}</div>
+                  <div><strong>Loại đơn:</strong> {ORDER_TYPE_LABELS[printSo.orderType] ?? printSo.orderType}</div>
+                </div>
+                {printSo.orderType === "RETURN_RMA" && (
+                  <div className="rounded border border-amber-200 bg-amber-50 p-2 text-[11px] text-amber-900">
+                    <strong>Quy trình RMA:</strong> Đơn hàng khách trả này được xử lý tại phân hệ{" "}
+                    <strong>QC → QC Hàng khách trả (RMA)</strong> để kiểm định trước khi lập Phiếu nhập kho.
+                  </div>
+                )}
+                <table className="w-full border-collapse border border-[#dce3d5] text-xs">
+                  <thead className="bg-[#f4f7f1] text-[#3e5629]">
+                    <tr>
+                      <th className="border border-[#dce3d5] px-2 py-1.5 text-center">STT</th>
+                      <th className="border border-[#dce3d5] px-2 py-1.5">Thiết bị / Cấu hình &amp; Phụ kiện</th>
+                      <th className="border border-[#dce3d5] px-2 py-1.5 text-right">SL</th>
+                      <th className="border border-[#dce3d5] px-2 py-1.5 text-right">Đơn giá</th>
+                      <th className="border border-[#dce3d5] px-2 py-1.5 text-right">Thành tiền</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {printSo.items.map((it, i) => (
+                      <tr key={i}>
+                        <td className="border border-[#dce3d5] px-2 py-1.5 text-center align-top">{i + 1}</td>
+                        <td className="border border-[#dce3d5] px-2 py-1.5 align-top">
+                          <div className="font-bold">{it.sku} — {it.productName}</div>
+                          {it.manufacturer && (
+                            <div className="text-[10px] text-[#526071]">
+                              Hãng SX: {it.manufacturer}{it.originCountry ? ` • Xuất xứ: ${it.originCountry}` : ""} • BH {it.warrantyMonths ?? 12} tháng
+                            </div>
+                          )}
+                          {it.specs && (
+                            <pre className="mt-1 whitespace-pre-wrap font-sans text-[10px] text-[#334155]">
+                              {it.specs}
+                            </pre>
+                          )}
+                          {it.standardAccessories && (
+                            <div className="mt-1 rounded bg-[#f8faf6] p-1.5 text-[10px] text-[#3e5629]">
+                              <strong>Phụ kiện kèm theo:</strong>
+                              <pre className="whitespace-pre-wrap font-sans text-[#334155]">
+                                {it.standardAccessories}
+                              </pre>
+                            </div>
+                          )}
+                        </td>
+                        <td className="border border-[#dce3d5] px-2 py-1.5 text-right align-top font-mono">
+                          {Number(it.quantity)}
+                        </td>
+                        <td className="border border-[#dce3d5] px-2 py-1.5 text-right align-top font-mono">
+                          {Number(it.unitPrice).toLocaleString("vi-VN")}
+                        </td>
+                        <td className="border border-[#dce3d5] px-2 py-1.5 text-right align-top font-mono">
+                          {(Number(it.quantity) * Number(it.unitPrice)).toLocaleString("vi-VN")}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                <div className="text-right text-sm font-bold text-[#3e5629]">
+                  Tổng giá trị đơn hàng: {Number(printSo.grandTotal).toLocaleString("vi-VN")} đ
+                </div>
+              </div>
+            </div>
+          )}
         </div>
         );
       })()}
@@ -968,7 +1167,9 @@ export function SalesModule() {
                     <tr>
                       <th className="border border-[#dce3d5] px-2 py-1.5 text-center">STT</th>
                       <th className="border border-[#dce3d5] px-2 py-1.5">Mã hàng</th>
-                      <th className="border border-[#dce3d5] px-2 py-1.5">Tên thiết bị / Hạng mục</th>
+                      <th className="border border-[#dce3d5] px-2 py-1.5">
+                        Tên thiết bị, Thông số kỹ thuật &amp; Phụ kiện kèm theo
+                      </th>
                       <th className="border border-[#dce3d5] px-2 py-1.5 text-right">SL</th>
                       <th className="border border-[#dce3d5] px-2 py-1.5 text-right">Đơn giá (VNĐ)</th>
                       <th className="border border-[#dce3d5] px-2 py-1.5 text-right">Thành tiền (VNĐ)</th>
@@ -977,16 +1178,49 @@ export function SalesModule() {
                   <tbody>
                     {printQt.items.map((it, i) => (
                       <tr key={i}>
-                        <td className="border border-[#dce3d5] px-2 py-1.5 text-center">{i + 1}</td>
-                        <td className="border border-[#dce3d5] px-2 py-1.5 font-mono">{it.sku}</td>
-                        <td className="border border-[#dce3d5] px-2 py-1.5">{it.productName}</td>
-                        <td className="border border-[#dce3d5] px-2 py-1.5 text-right font-mono">
+                        <td className="border border-[#dce3d5] px-2 py-1.5 text-center align-top">
+                          {i + 1}
+                        </td>
+                        <td className="border border-[#dce3d5] px-2 py-1.5 align-top font-mono font-semibold">
+                          {it.sku}
+                        </td>
+                        <td className="border border-[#dce3d5] px-2 py-1.5 align-top">
+                          <div className="font-bold text-[#121826]">{it.productName}</div>
+                          {(it.manufacturer || it.originCountry) && (
+                            <div className="mt-0.5 text-[11px] text-[#526071]">
+                              {it.manufacturer && <>Hãng SX: <strong>{it.manufacturer}</strong></>}
+                              {it.originCountry && <> • Xuất xứ: <strong>{it.originCountry}</strong></>}
+                              {" "}• Bảo hành: <strong>{it.warrantyMonths ?? 12} tháng</strong>
+                            </div>
+                          )}
+                          {it.specs && (
+                            <div className="mt-1.5">
+                              <div className="text-[10px] font-bold uppercase text-[#3e5629]">
+                                Thông số kỹ thuật chính:
+                              </div>
+                              <pre className="whitespace-pre-wrap font-sans text-[11px] leading-relaxed text-[#334155]">
+                                {it.specs}
+                              </pre>
+                            </div>
+                          )}
+                          {it.standardAccessories && (
+                            <div className="mt-1.5 rounded bg-[#f8faf6] p-2">
+                              <div className="text-[10px] font-bold uppercase text-[#3e5629]">
+                                Cấu hình cung cấp &amp; Phụ kiện tiêu chuẩn kèm theo:
+                              </div>
+                              <pre className="whitespace-pre-wrap font-sans text-[11px] leading-relaxed text-[#334155]">
+                                {it.standardAccessories}
+                              </pre>
+                            </div>
+                          )}
+                        </td>
+                        <td className="border border-[#dce3d5] px-2 py-1.5 text-right align-top font-mono">
                           {Number(it.quantity)}
                         </td>
-                        <td className="border border-[#dce3d5] px-2 py-1.5 text-right font-mono">
+                        <td className="border border-[#dce3d5] px-2 py-1.5 text-right align-top font-mono">
                           {Number(it.unitPrice).toLocaleString("vi-VN")}
                         </td>
-                        <td className="border border-[#dce3d5] px-2 py-1.5 text-right font-mono">
+                        <td className="border border-[#dce3d5] px-2 py-1.5 text-right align-top font-mono font-semibold">
                           {(Number(it.quantity) * Number(it.unitPrice)).toLocaleString("vi-VN")}
                         </td>
                       </tr>

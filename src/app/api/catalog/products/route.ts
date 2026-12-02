@@ -16,7 +16,11 @@ const createProductSchema = z.object({
   unit: z.string().trim().min(1).max(32).default("Cái"),
   minStockQty: z.coerce.number().min(0).default(0),
   defaultPrice: z.coerce.number().min(0).default(0),
+  manufacturer: z.string().trim().max(160).optional().nullable(),
+  originCountry: z.string().trim().max(100).optional().nullable(),
+  warrantyMonths: z.coerce.number().int().min(0).max(120).default(12),
   specs: z.string().optional().nullable(),
+  standardAccessories: z.string().optional().nullable(),
 });
 
 export async function GET(req: NextRequest) {
@@ -105,7 +109,11 @@ export async function POST(req: NextRequest) {
         unit: parsed.data.unit,
         minStockQty: parsed.data.minStockQty.toFixed(4),
         defaultPrice: parsed.data.defaultPrice.toFixed(2),
+        manufacturer: parsed.data.manufacturer ?? null,
+        originCountry: parsed.data.originCountry ?? null,
+        warrantyMonths: parsed.data.warrantyMonths,
         specs: parsed.data.specs ?? null,
+        standardAccessories: parsed.data.standardAccessories ?? null,
         createdBy: auth.user.id,
         updatedBy: auth.user.id,
       })

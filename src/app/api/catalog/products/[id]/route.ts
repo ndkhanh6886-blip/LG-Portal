@@ -14,7 +14,11 @@ const patchProductSchema = z.object({
   minStockQty: z.coerce.number().min(0).optional(),
   defaultPrice: z.coerce.number().min(0).optional(),
   requiresLotSerial: z.boolean().optional(),
+  manufacturer: z.string().trim().max(160).optional().nullable(),
+  originCountry: z.string().trim().max(100).optional().nullable(),
+  warrantyMonths: z.coerce.number().int().min(0).max(120).optional(),
   specs: z.string().optional().nullable(),
+  standardAccessories: z.string().optional().nullable(),
 });
 
 export async function PATCH(
@@ -64,7 +68,13 @@ export async function PATCH(
   if (parsed.data.requiresLotSerial !== undefined) {
     updateFields.requiresLotSerial = parsed.data.requiresLotSerial;
   }
+  if (parsed.data.manufacturer !== undefined) updateFields.manufacturer = parsed.data.manufacturer;
+  if (parsed.data.originCountry !== undefined) updateFields.originCountry = parsed.data.originCountry;
+  if (parsed.data.warrantyMonths !== undefined) updateFields.warrantyMonths = parsed.data.warrantyMonths;
   if (parsed.data.specs !== undefined) updateFields.specs = parsed.data.specs;
+  if (parsed.data.standardAccessories !== undefined) {
+    updateFields.standardAccessories = parsed.data.standardAccessories;
+  }
 
   const [updated] = await db
     .update(products)

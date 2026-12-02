@@ -13,6 +13,11 @@ interface ProductRow {
   unit: string;
   minStockQty: string;
   defaultPrice: string;
+  manufacturer?: string | null;
+  originCountry?: string | null;
+  warrantyMonths?: number;
+  specs?: string | null;
+  standardAccessories?: string | null;
   version: number;
 }
 
@@ -127,6 +132,14 @@ export function WarehouseModule() {
   const [newUnit, setNewUnit] = useState("Cái");
   const [newPrice, setNewPrice] = useState("0");
   const [newReqLot, setNewReqLot] = useState(false);
+
+  // Equipment Configuration (Specs & Standard Accessories) editor
+  const [editingProd, setEditingProd] = useState<ProductRow | null>(null);
+  const [cfgMfg, setCfgMfg] = useState("");
+  const [cfgOrigin, setCfgOrigin] = useState("");
+  const [cfgWarranty, setCfgWarranty] = useState("12");
+  const [cfgSpecs, setCfgSpecs] = useState("");
+  const [cfgAccessories, setCfgAccessories] = useState("");
 
   // Multi-line PN form
   const [pnType, setPnType] = useState("PO_NVL_OEM");
@@ -551,13 +564,14 @@ export function WarehouseModule() {
                   <th className="px-3 py-2">Nhóm</th>
                   <th className="px-3 py-2">ĐVT</th>
                   <th className="px-3 py-2 text-right">Đơn giá</th>
-                  <th className="px-3 py-2">Quản lý tồn / Lot</th>
+                  <th className="px-3 py-2">Quản lý tồn / Cấu hình KT</th>
+                  <th className="px-3 py-2 text-right">Thao tác</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#eef2ea]">
                 {products.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="px-3 py-6 text-center text-[#526071]">
+                    <td colSpan={7} className="px-3 py-6 text-center text-[#526071]">
                       Chưa có hàng hóa nào. Hãy thêm mã hàng đầu tiên ở form trên.
                     </td>
                   </tr>
@@ -565,7 +579,16 @@ export function WarehouseModule() {
                   products.map((p) => (
                     <tr key={p.id} className="hover:bg-[#f8faf6]">
                       <td className="px-3 py-2 font-mono font-semibold text-[#121826]">{p.sku}</td>
-                      <td className="px-3 py-2">{p.name}</td>
+                      <td className="px-3 py-2">
+                        <div className="font-medium">{p.name}</div>
+                        {p.manufacturer && (
+                          <div className="text-[10px] text-[#526071]">
+                            {p.manufacturer}
+                            {p.originCountry ? ` • ${p.originCountry}` : ""} • BH{" "}
+                            {p.warrantyMonths ?? 12} tháng
+                          </div>
+                        )}
+                      </td>
                       <td className="px-3 py-2">
                         <span className="rounded bg-[#f4f7f1] px-2 py-0.5 text-[11px] font-medium text-[#3e5629]">
                           {ITEM_GROUP_LABELS[p.itemGroup] ?? p.itemGroup}
@@ -576,8 +599,33 @@ export function WarehouseModule() {
                         {Number(p.defaultPrice).toLocaleString("vi-VN")} đ
                       </td>
                       <td className="px-3 py-2 text-[11px] text-[#526071]">
-                        {p.isStockTracked ? "Theo dõi tồn kho" : "Dịch vụ (không tồn ảo)"}
-                        {p.requiresLotSerial ? " • Bắt buộc Lot/SN" : ""}
+                        <div>
+                          {p.isStockTracked ? "Theo dõi tồn kho" : "Dịch vụ (không tồn ảo)"}
+                          {p.requiresLotSerial ? " • Bắt buộc Lot/SN" : ""}
+                        </div>
+                        <div className="text-[10px]">
+                          {p.specs ? (
+                            <span className="text-emerald-700 font-semibold">Đã có Thông số KT &amp; Phụ kiện</span>
+                          ) : (
+                            <span className="text-amber-700">Chưa khai báo Thông số KT</span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-3 py-2 text-right">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingProd(p);
+                            setCfgMfg(p.manufacturer ?? "");
+                            setCfgOrigin(p.originCountry ?? "");
+                            setCfgWarranty(String(p.warrantyMonths ?? 12));
+                            setCfgSpecs(p.specs ?? "");
+                            setCfgAccessories(p.standardAccessories ?? "");
+                          }}
+                          className="rounded border border-[#3e5629] px-2 py-0.5 text-[11px] font-semibold text-[#3e5629] hover:bg-[#f4f7f1]"
+                        >
+                          Cấu hình KT
+                        </button>
                       </td>
                     </tr>
                   ))
@@ -585,6 +633,140 @@ export function WarehouseModule() {
               </tbody>
             </table>
           </div>
+
+          {/* Equipment Specs & Standard Accessories Editor */}
+          {editingProd && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (submitting) return;
+                setSubmitting(true);
+                setError(null);
+                setNotice(null);
+                try {
+                  const res = await fetch(`/api/catalog/products/${editingProd.id}`, {
+                    method: "PATCH",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                      version: editingProd.version,
+                      manufacturer: cfgMfg || null,
+                      originCountry: cfgOrigin || null,
+                      warrantyMonths: Number(cfgWarranty) || 12,
+                      specs: cfgSpecs || null,
+                      standardAccessories: cfgAccessories || null,
+                    }),
+                  });
+                  const data = (await res.json().catch(() => ({}))) as { error?: string };
+                  if (!res.ok) {
+                    setError(data.error ?? "Lưu cấu hình thiết bị thất bại.");
+                    return;
+                  }
+                  setNotice(
+                    `Đã lưu Thông số kỹ thuật & Phụ kiện tiêu chuẩn cho ${editingProd.sku} (tự động hiển thị trên Báo giá A4).`
+                  );
+                  setEditingProd(null);
+                  await loadData();
+                } catch {
+                  setError("Lỗi kết nối khi lưu cấu hình thiết bị.");
+                } finally {
+                  setSubmitting(false);
+                }
+              }}
+              className="space-y-3 rounded-xl border-2 border-[#3e5629] bg-white p-4"
+            >
+              <div className="flex items-center justify-between border-b border-[#eef2ea] pb-2">
+                <div className="text-xs font-bold text-[#3e5629]">
+                  Cấu hình Thiết bị &amp; Phụ kiện cho Báo giá — {editingProd.sku} ({editingProd.name})
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditingProd(null)}
+                  className="rounded border border-[#dce3d5] px-2 py-0.5 text-[11px]"
+                >
+                  Đóng
+                </button>
+              </div>
+              <div className="grid gap-2 md:grid-cols-3">
+                <div>
+                  <label className="mb-0.5 block text-[11px] font-medium text-[#526071]">
+                    Hãng sản xuất
+                  </label>
+                  <input
+                    value={cfgMfg}
+                    onChange={(e) => setCfgMfg(e.target.value)}
+                    placeholder="VD: Loc Giang Science Co., Ltd."
+                    className="w-full rounded-md border border-[#dce3d5] px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="mb-0.5 block text-[11px] font-medium text-[#526071]">
+                    Xuất xứ
+                  </label>
+                  <input
+                    value={cfgOrigin}
+                    onChange={(e) => setCfgOrigin(e.target.value)}
+                    placeholder="VD: Việt Nam / Đức"
+                    className="w-full rounded-md border border-[#dce3d5] px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="mb-0.5 block text-[11px] font-medium text-[#526071]">
+                    Thời hạn bảo hành (tháng)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="120"
+                    value={cfgWarranty}
+                    onChange={(e) => setCfgWarranty(e.target.value)}
+                    className="w-full rounded-md border border-[#dce3d5] px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+              </div>
+              <div className="grid gap-2 md:grid-cols-2">
+                <div>
+                  <label className="mb-0.5 block text-[11px] font-medium text-[#526071]">
+                    Thông số kỹ thuật chi tiết (mỗi ý 1 dòng — tự in lên Báo giá A4)
+                  </label>
+                  <textarea
+                    rows={5}
+                    value={cfgSpecs}
+                    onChange={(e) => setCfgSpecs(e.target.value)}
+                    placeholder="- Công suất block: 96 giếng × 0.2 ml&#10;- Dải nhiệt độ: 4°C – 99.9°C&#10;- Độ chính xác: ±0.2°C..."
+                    className="w-full rounded-md border border-[#dce3d5] px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="mb-0.5 block text-[11px] font-medium text-[#526071]">
+                    Cấu hình cung cấp &amp; Phụ kiện tiêu chuẩn kèm theo
+                  </label>
+                  <textarea
+                    rows={5}
+                    value={cfgAccessories}
+                    onChange={(e) => setCfgAccessories(e.target.value)}
+                    placeholder="- 01 Máy chính&#10;- 01 Dây nguồn chuẩn EU&#10;- 01 Bộ chứng nhận CO/CQ & HDSD..."
+                    className="w-full rounded-md border border-[#dce3d5] px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingProd(null)}
+                  className="rounded-md border border-[#dce3d5] px-3 py-1.5 text-xs"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="rounded-md bg-[#3e5629] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#2f431f]"
+                >
+                  Lưu Cấu hình Thiết bị
+                </button>
+              </div>
+            </form>
+          )}
         </div>
       )}
 

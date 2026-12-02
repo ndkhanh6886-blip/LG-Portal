@@ -231,6 +231,70 @@ async function seedQaData() {
       .onConflictDoNothing();
   }
 
+  // Backfill realistic Equipment Configuration (Specs + Standard Accessories) for A4 Quotations
+  const equipSpecs: Array<{
+    sku: string;
+    manufacturer: string;
+    originCountry: string;
+    warrantyMonths: number;
+    specs: string;
+    standardAccessories: string;
+  }> = [
+    {
+      sku: "FG-LG-PCR96",
+      manufacturer: "Loc Giang Science Co., Ltd.",
+      originCountry: "Việt Nam (Nhà máy KCN Lộc Giang, Tây Ninh)",
+      warrantyMonths: 24,
+      specs:
+        "- Công suất block: 96 giếng × 0.2 ml (tương thích đĩa 96 giếng & ống strip 8)\n- Dải nhiệt độ block: 4.0°C – 99.9°C; Tốc độ gia nhiệt tối đa: 5.0°C/giây\n- Độ chính xác nhiệt độ: ±0.2°C; Độ đồng đều 96 giếng: ≤ ±0.3°C\n- Nắp gia nhiệt (Hot-lid): 105°C ± 1°C chống bay hơi mẫu\n- Kênh huỳnh quang: 4 kênh (FAM, VIC/HEX, ROX, Cy5); Màn hình cảm ứng 7 inch\n- Nguồn điện: 220V / 50Hz; Đạt tiêu chuẩn ISO 13485:2016 & IEC 61010-1",
+      standardAccessories:
+        "- 01 Máy chính Real-time PCR LG-PCR96 kèm block 96 giếng\n- 01 Dây nguồn chuẩn EU 3 chấu tiếp địa + 02 cầu chì dự phòng\n- 01 USB chứa phần mềm phân tích LG-PCR Suite & Hướng dẫn sử dụng (Tiếng Việt / Anh)\n- 01 Bộ chứng nhận xuất xưởng CO/CQ & Phiếu kết quả kiểm định nhiệt 15 điểm\n- Miễn phí lắp đặt, chạy thử mẫu & đào tạo vận hành trực tiếp tại phòng Lab",
+    },
+    {
+      sku: "DEMO-LG-PCR96",
+      manufacturer: "Loc Giang Science Co., Ltd.",
+      originCountry: "Việt Nam",
+      warrantyMonths: 12,
+      specs:
+        "- Phiên bản máy Demo tiêu chuẩn 96 giếng × 0.2 ml (LG-PCR96)\n- Dải nhiệt độ: 4.0°C – 99.9°C; Độ chính xác: ±0.25°C\n- Đạt chuẩn an toàn điện IEC 61010-1",
+      standardAccessories:
+        "- 01 Máy Demo LG-PCR96 kèm vali chống sốc chuyên dụng\n- 01 Dây nguồn + 01 Hộp ống PCR 0.2ml mẫu thử\n- 01 Biên bản bàn giao & thu hồi thiết bị Demo",
+    },
+    {
+      sku: "OEM-CENT-15K",
+      manufacturer: "Loc Giang OEM Partner",
+      originCountry: "Đức / EU",
+      warrantyMonths: 18,
+      specs:
+        "- Tốc độ ly tâm tối đa: 15.000 rpm (21.380 × g)\n- Dải nhiệt độ làm lạnh: -20°C đến +40°C (duy trì 4°C ở tốc độ tối đa)\n- Độ ồn vận hành: ≤ 60 dB; Khóa liên động nắp an toàn (Interlock)\n- Màn hình LCD hiển thị đồng thời RPM/RCF, nhiệt độ và thời gian",
+      standardAccessories:
+        "- 01 Máy ly tâm lạnh tốc độ cao 15.000 rpm\n- 01 Rotor góc cố định 24 × 1.5/2.0 ml bằng hợp kim nhôm chống ăn mòn\n- 01 Bộ chuyển đổi (Adapter) cho ống 0.2 ml & 0.5 ml\n- 01 Dây nguồn, khóa mở khẩn cấp & Chứng nhận CO/CQ",
+    },
+    {
+      sku: "SVC-CALIB-PCR",
+      manufacturer: "Loc Giang Science Technical Service",
+      originCountry: "Việt Nam",
+      warrantyMonths: 6,
+      specs:
+        "- Hiệu chuẩn nhiệt độ đa điểm (15 đầu dò chuẩn MTAS-15 tại 60°C, 72°C, 95°C)\n- Kiểm tra an toàn điện, dòng rò, nắp gia nhiệt & vệ sinh hệ quang học",
+      standardAccessories:
+        "- 01 Giấy chứng nhận hiệu chuẩn & Báo cáo sai số nhiệt độ trước/sau hiệu chuẩn\n- 01 Tem hiệu chuẩn dán thân máy có hiệu lực 12 tháng",
+    },
+  ];
+
+  for (const es of equipSpecs) {
+    await db
+      .update(products)
+      .set({
+        manufacturer: es.manufacturer,
+        originCountry: es.originCountry,
+        warrantyMonths: es.warrantyMonths,
+        specs: es.specs,
+        standardAccessories: es.standardAccessories,
+      })
+      .where(eq(products.sku, es.sku));
+  }
+
   // Seed realistic Customers & Suppliers
   const qaPartners = [
     {
