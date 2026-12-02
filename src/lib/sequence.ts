@@ -16,7 +16,8 @@ export type DocumentPrefix =
   | "PAY"
   | "LEG"
   | "APP"
-  | "LOT";
+  | "LOT"
+  | "LGC";
 
 /**
  * Formats current period YYMM in Asia/Ho_Chi_Minh (UTC+7).

@@ -3,3 +3,4 @@ export * from "./catalog-inventory";
 export * from "./commerce-warehouse";
 export * from "./production-qc-rd";
 export * from "./accounting-legal-app";
+export * from "./mrp-subcontract";

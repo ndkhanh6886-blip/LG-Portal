@@ -22,6 +22,7 @@ export const productionOrders = pgTable(
   {
     id: uuid("id").defaultRandom().primaryKey(),
     code: varchar("code", { length: 48 }).notNull(),
+    salesOrderId: uuid("sales_order_id").references(() => salesOrders.id, { onDelete: "restrict" }),
     productId: uuid("product_id")
       .notNull()
       .references(() => products.id, { onDelete: "restrict" }),

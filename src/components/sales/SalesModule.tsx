@@ -347,6 +347,23 @@ export function SalesModule() {
                             Duyệt
                           </button>
                         )}
+                        {o.fulfillmentStatus === "UNDELIVERED" && o.orderType !== "RETURN_RMA" && (
+                          <button
+                            type="button"
+                            disabled={submitting}
+                            onClick={() =>
+                              void apiAction(
+                                "/api/mrp/analyze",
+                                "POST",
+                                { action: "create_lsx_from_so", salesOrderId: o.id },
+                                `Đã tạo Lệnh sản xuất (LSX) liên kết đơn ${o.code}.`
+                              )
+                            }
+                            className="rounded bg-[#3e5629] px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-[#2f431f]"
+                          >
+                            Lập LSX
+                          </button>
+                        )}
                         <button
                           type="button"
                           disabled={submitting}
