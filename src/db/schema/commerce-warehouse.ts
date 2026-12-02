@@ -8,6 +8,7 @@ import {
   numeric,
   date,
   timestamp,
+  jsonb,
   uniqueIndex,
   index,
   check,
@@ -147,9 +148,21 @@ export const salesPipelineActivities = pgTable(
   "sales_pipeline_activities",
   {
     id: uuid("id").defaultRandom().primaryKey(),
+    code: varchar("code", { length: 48 }),
     partnerId: uuid("partner_id")
       .notNull()
       .references(() => partners.id, { onDelete: "restrict" }),
+    opportunityTitle: text("opportunity_title"),
+    productId: uuid("product_id").references(() => products.id, { onDelete: "restrict" }),
+    requestedQty: numeric("requested_qty", { precision: 18, scale: 4 }).notNull().default("1"),
+    estimatedValue: numeric("estimated_value", { precision: 18, scale: 2 }).notNull().default("0"),
+    contactPerson: varchar("contact_person", { length: 160 }),
+    contactPhone: varchar("contact_phone", { length: 40 }),
+    contactEmail: varchar("contact_email", { length: 160 }),
+    customerRequirements: text("customer_requirements"),
+    expectedCloseDate: date("expected_close_date"),
+    /** IN_PROGRESS | WON | LOST | ON_HOLD */
+    outcome: varchar("outcome", { length: 24 }).notNull().default("IN_PROGRESS"),
     quotationId: uuid("quotation_id").references(() => quotations.id, { onDelete: "restrict" }),
     salesOrderId: uuid("sales_order_id").references(() => salesOrders.id, { onDelete: "restrict" }),
     /** 1..8: Data, Email, Meeting1, Info1, Meeting2, Info2, Demo, Report */
@@ -157,12 +170,38 @@ export const salesPipelineActivities = pgTable(
     scheduledAt: timestamp("scheduled_at", { withTimezone: true }),
     completedAt: timestamp("completed_at", { withTimezone: true }),
     notes: text("notes"),
+    version: integer("version").notNull().default(1),
     ownerId: uuid("owner_id")
       .notNull()
       .references(() => users.id, { onDelete: "restrict" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [check("sales_pipeline_step_chk", sql`${t.stepNo} >= 1 AND ${t.stepNo} <= 8`)]
+);
+
+export const salesPipelineStepLogs = pgTable(
+  "sales_pipeline_step_logs",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    pipelineId: uuid("pipeline_id")
+      .notNull()
+      .references(() => salesPipelineActivities.id, { onDelete: "cascade" }),
+    /** 1..8 */
+    stepNo: integer("step_no").notNull(),
+    /** PENDING | DONE */
+    status: varchar("status", { length: 24 }).notNull().default("PENDING"),
+    actionDate: date("action_date"),
+    summary: text("summary"),
+    customerFeedback: text("customer_feedback"),
+    nextAction: text("next_action"),
+    stepPayload: jsonb("step_payload").notNull().default({}),
+    completedBy: uuid("completed_by").references(() => users.id, { onDelete: "restrict" }),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex("sales_pipeline_step_logs_uq").on(t.pipelineId, t.stepNo),
+    check("sales_pipeline_step_log_no_chk", sql`${t.stepNo} >= 1 AND ${t.stepNo} <= 8`),
+  ]
 );
 
 export const purchaseRequests = pgTable(

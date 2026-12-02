@@ -29,6 +29,13 @@
       "when": 1796201578978,
       "tag": "0003_mature_golden_guardian",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796202270726,
+      "tag": "0004_hard_anthem",
+      "breakpoints": true
     }
   ]
 }
