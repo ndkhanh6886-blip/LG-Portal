@@ -353,17 +353,37 @@ export function QcModule() {
             }}
             className="space-y-3 rounded-xl border border-[#dce3d5] bg-white p-3.5"
           >
-            <div className="grid gap-2 md:grid-cols-6">
-              <select value={selLsxId} onChange={(e) => setSelLsxId(e.target.value)} className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs md:col-span-2">
-                <option value="">-- Chọn LSX đã hoàn chỉnh --</option>
-                {lsxList.map((l) => (
-                  <option key={l.id} value={l.id}>{l.code} — {l.sku} (Lot {l.autoLotCode})</option>
-                ))}
-              </select>
-              <input type="number" min="1" value={inspQty} onChange={(e) => setInspQty(e.target.value)} placeholder="SL kiểm" className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs" />
-              <input type="number" min="0" value={passQty} onChange={(e) => setPassQty(e.target.value)} placeholder="SL Đạt QC" className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs" />
-              <input type="number" min="0" value={failQty} onChange={(e) => setFailQty(e.target.value)} placeholder="SL Lỗi" className="rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs" />
-              <button type="submit" disabled={submitting || !selLsxId} className="inline-flex items-center justify-center gap-1 rounded-md bg-[#3e5629] px-3 py-1.5 text-xs font-semibold text-white">
+            <div className="grid items-end gap-2 md:grid-cols-6">
+              <div className="md:col-span-2">
+                <label className="mb-0.5 block text-[11px] font-medium text-[#526071]">
+                  Lệnh sản xuất (LSX) cần kiểm định
+                </label>
+                <select value={selLsxId} onChange={(e) => setSelLsxId(e.target.value)} className="w-full rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs">
+                  <option value="">-- Chọn LSX đã hoàn chỉnh --</option>
+                  {lsxList.map((l) => (
+                    <option key={l.id} value={l.id}>{l.code} — {l.sku} (Lot {l.autoLotCode})</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-0.5 block text-[11px] font-medium text-[#526071]">
+                  SL kiểm tra
+                </label>
+                <input type="number" min="1" value={inspQty} onChange={(e) => setInspQty(e.target.value)} className="w-full rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs" />
+              </div>
+              <div>
+                <label className="mb-0.5 block text-[11px] font-medium text-emerald-700">
+                  SL Đạt (PASS)
+                </label>
+                <input type="number" min="0" value={passQty} onChange={(e) => setPassQty(e.target.value)} className="w-full rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs" />
+              </div>
+              <div>
+                <label className="mb-0.5 block text-[11px] font-medium text-red-700">
+                  SL Không đạt (FAIL)
+                </label>
+                <input type="number" min="0" value={failQty} onChange={(e) => setFailQty(e.target.value)} className="w-full rounded-md border border-[#dce3d5] px-2 py-1.5 text-xs" />
+              </div>
+              <button type="submit" disabled={submitting || !selLsxId} className="inline-flex h-[30px] items-center justify-center gap-1 rounded-md bg-[#3e5629] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#2f431f]">
                 <ShieldCheck className="h-3.5 w-3.5" /> Chấm &amp; Lưu QC
               </button>
             </div>
@@ -383,17 +403,31 @@ export function QcModule() {
                         </div>
                         <div className="text-[10px] text-[#526071]">
                           {p.evalType === "PASS_FAIL"
-                            ? "Chuẩn: PASS"
-                            : `Chuẩn: ${p.minValue ?? ""} – ${p.maxValue ?? ""} ${p.unit ?? ""}`}{" "}
+                            ? "Chuẩn: Đạt (PASS)"
+                            : `Chuẩn: ${p.minValue !== null ? Number(p.minValue) : ""} – ${p.maxValue !== null ? Number(p.maxValue) : ""} ${p.unit ?? ""}`}{" "}
                           • {p.testMethod}
                         </div>
                       </div>
-                      <input
-                        value={measInputs[p.id] ?? ""}
-                        onChange={(e) => setMeasInputs((prev) => ({ ...prev, [p.id]: e.target.value }))}
-                        placeholder={p.evalType === "PASS_FAIL" ? "PASS / FAIL" : `Nhập (${p.unit || "số"})`}
-                        className="w-28 rounded border border-[#dce3d5] px-2 py-1 text-xs font-mono"
-                      />
+                      {p.evalType === "PASS_FAIL" ? (
+                        <select
+                          value={measInputs[p.id] ?? ""}
+                          onChange={(e) => setMeasInputs((prev) => ({ ...prev, [p.id]: e.target.value }))}
+                          className="w-32 rounded border border-[#dce3d5] bg-white px-2 py-1 text-xs font-semibold"
+                        >
+                          <option value="">-- Chọn KQ --</option>
+                          <option value="PASS">Đạt (PASS)</option>
+                          <option value="FAIL">Không đạt (FAIL)</option>
+                        </select>
+                      ) : (
+                        <input
+                          type="number"
+                          step="any"
+                          value={measInputs[p.id] ?? ""}
+                          onChange={(e) => setMeasInputs((prev) => ({ ...prev, [p.id]: e.target.value }))}
+                          placeholder={`Nhập (${p.unit || "số"})`}
+                          className="w-28 rounded border border-[#dce3d5] px-2 py-1 text-xs font-mono"
+                        />
+                      )}
                     </div>
                   ))}
                 </div>
