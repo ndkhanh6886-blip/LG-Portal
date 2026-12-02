@@ -4,14 +4,13 @@ import { desc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { partners, salesPipelineActivities } from "@/db/schema";
 import { requireAuth } from "@/lib/auth/rbac";
+import { writeAuditLog } from "@/lib/audit";
 
-const createActivitySchema = z.object({
+const initPipelineSchema = z.object({
   partnerId: z.string().uuid(),
   quotationId: z.string().uuid().optional().nullable(),
   salesOrderId: z.string().uuid().optional().nullable(),
-  stepNo: z.coerce.number().int().min(1).max(8),
   scheduledAt: z.string().optional().nullable(),
-  completed: z.boolean().default(false),
   notes: z.string().optional().nullable(),
 });
 
@@ -42,6 +41,10 @@ export async function GET(req: NextRequest) {
   return NextResponse.json({ items });
 }
 
+/**
+ * Initializes a new 8-step Sales Pipeline workflow always starting at Step 1 (Tìm hiểu thông tin / Data).
+ * Subsequent steps 2..8 are transitioned sequentially via POST /api/sales/pipeline/[id]/advance.
+ */
 export async function POST(req: NextRequest) {
   const auth = await requireAuth("sales.so.write");
   if ("errorResponse" in auth) return auth.errorResponse;
@@ -53,10 +56,10 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Dữ liệu JSON không hợp lệ." }, { status: 400 });
   }
 
-  const parsed = createActivitySchema.safeParse(body);
+  const parsed = initPipelineSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
-      { error: parsed.error.issues[0]?.message ?? "Dữ liệu pipeline không hợp lệ." },
+      { error: parsed.error.issues[0]?.message ?? "Dữ liệu khởi tạo quy trình không hợp lệ." },
       { status: 400 }
     );
   }
@@ -67,13 +70,23 @@ export async function POST(req: NextRequest) {
       partnerId: parsed.data.partnerId,
       quotationId: parsed.data.quotationId ?? null,
       salesOrderId: parsed.data.salesOrderId ?? null,
-      stepNo: parsed.data.stepNo,
+      stepNo: 1,
       scheduledAt: parsed.data.scheduledAt ? new Date(parsed.data.scheduledAt) : null,
-      completedAt: parsed.data.completed ? new Date() : null,
-      notes: parsed.data.notes ?? null,
+      completedAt: null,
+      notes: parsed.data.notes?.trim() || "Khởi tạo quy trình bán hàng (Bước 1: Tìm hiểu thông tin)",
       ownerId: auth.user.id,
     })
     .returning();
+
+  if (created) {
+    await writeAuditLog(db, {
+      actorId: auth.user.id,
+      action: "SALES_PIPELINE_INIT",
+      entityType: "SALES_PIPELINE",
+      entityId: created.id,
+      afterJson: { partnerId: created.partnerId, stepNo: 1 },
+    });
+  }
 
   return NextResponse.json({ item: created }, { status: 201 });
 }

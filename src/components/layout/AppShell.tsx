@@ -111,6 +111,47 @@ const MODULE_TABS: ModuleTab[] = [
   },
 ];
 
+interface AlertItem {
+  id: string;
+  alertCode: string;
+  severity: string;
+  title: string;
+  message: string;
+  entityType: string;
+  entityId: string;
+  isRead: boolean;
+}
+
+function resolveModuleKeyForEntity(entityType: string): string {
+  switch (entityType) {
+    case "PRODUCT":
+    case "GOODS_RECEIPT":
+    case "DELIVERY_SLIP":
+      return "warehouse";
+    case "PURCHASE_ORDER":
+    case "PURCHASE_REQUEST":
+      return "procurement";
+    case "PRODUCTION_ORDER":
+      return "assembly";
+    case "QC_RECORD":
+    case "RMA_QC_INSPECTION":
+      return "qc";
+    case "RD_PROJECT":
+      return "rd";
+    case "DEBT_LEDGER":
+    case "INVOICE":
+    case "PAYMENT":
+      return "accounting";
+    case "LEGAL_PRODUCT_REGISTRATION":
+    case "LEGAL_CONTRACT":
+      return "legal";
+    case "APP_TICKET":
+      return "app";
+    default:
+      return "sales";
+  }
+}
+
 export function AppShell({ user }: { user: NavUserSummary }) {
   const router = useRouter();
   const visibleTabs = MODULE_TABS.filter(
@@ -120,29 +161,59 @@ export function AppShell({ user }: { user: NavUserSummary }) {
   const [loggingOut, setLoggingOut] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [alertsOpen, setAlertsOpen] = useState(false);
-  const [alertsList, setAlertsList] = useState<
-    Array<{ id: string; alertCode: string; severity: string; title: string; message: string }>
-  >([]);
+  const [alertsList, setAlertsList] = useState<AlertItem[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+
+  async function fetchAlerts() {
+    const r = await fetch("/api/alerts");
+    if (!r.ok) return;
+    const d = (await r.json()) as { items?: AlertItem[]; unreadCount?: number };
+    setAlertsList(d.items ?? []);
+    setUnreadCount(d.unreadCount ?? 0);
+  }
 
   useEffect(() => {
-    void fetch("/api/alerts")
-      .then((r) => (r.ok ? r.json() : { items: [] }))
-      .then((d: { items?: Array<{ id: string; alertCode: string; severity: string; title: string; message: string }> }) => {
-        setAlertsList(d.items ?? []);
-      });
+    void fetchAlerts();
   }, []);
 
   async function refreshAlertsSweep() {
     const res = await fetch("/api/alerts", { method: "POST" });
     if (res.ok) {
-      const listRes = await fetch("/api/alerts");
-      if (listRes.ok) {
-        const d = (await listRes.json()) as {
-          items?: Array<{ id: string; alertCode: string; severity: string; title: string; message: string }>;
-        };
-        setAlertsList(d.items ?? []);
-      }
+      await fetchAlerts();
     }
+  }
+
+  async function markAlertRead(alertId: string) {
+    const res = await fetch("/api/alerts/read", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "single", alertId }),
+    });
+    if (res.ok) {
+      await fetchAlerts();
+    }
+  }
+
+  async function markAllAlertsRead() {
+    const res = await fetch("/api/alerts/read", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "all" }),
+    });
+    if (res.ok) {
+      await fetchAlerts();
+    }
+  }
+
+  async function openAlertTarget(a: AlertItem) {
+    if (!a.isRead) {
+      await markAlertRead(a.id);
+    }
+    const targetTab = resolveModuleKeyForEntity(a.entityType);
+    if (visibleTabs.some((t) => t.key === targetTab)) {
+      setActiveKey(targetTab);
+    }
+    setAlertsOpen(false);
   }
 
   useEffect(() => {
@@ -291,27 +362,38 @@ export function AppShell({ user }: { user: NavUserSummary }) {
                 className="relative rounded-lg border border-[#dce3d5] p-2 text-[#526071] hover:bg-[#f4f7f1]"
               >
                 <Bell className="h-4 w-4" />
-                {alertsList.length > 0 && (
+                {unreadCount > 0 && (
                   <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-bold text-white">
-                    {alertsList.length}
+                    {unreadCount}
                   </span>
                 )}
               </button>
               {alertsOpen && (
-                <div className="absolute right-0 z-50 mt-2 w-80 rounded-xl border border-[#dce3d5] bg-white p-3 shadow-lg">
+                <div className="absolute right-0 z-50 mt-2 w-96 rounded-xl border border-[#dce3d5] bg-white p-3 shadow-lg">
                   <div className="flex items-center justify-between border-b border-[#eef2ea] pb-2">
                     <span className="text-xs font-bold text-[#3e5629]">
-                      Cảnh báo hệ thống ({alertsList.length})
+                      Cảnh báo ({unreadCount} chưa đọc / {alertsList.length})
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => void refreshAlertsSweep()}
-                      className="text-[11px] font-semibold text-[#3e5629] hover:underline"
-                    >
-                      Quét ngay
-                    </button>
+                    <div className="flex items-center gap-2.5">
+                      {unreadCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => void markAllAlertsRead()}
+                          className="text-[11px] font-medium text-[#526071] hover:text-[#3e5629] hover:underline"
+                        >
+                          Đọc tất cả
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void refreshAlertsSweep()}
+                        className="text-[11px] font-semibold text-[#3e5629] hover:underline"
+                      >
+                        Quét ngay
+                      </button>
+                    </div>
                   </div>
-                  <div className="mt-2 max-h-64 space-y-2 overflow-y-auto">
+                  <div className="mt-2 max-h-80 space-y-2 overflow-y-auto">
                     {alertsList.length === 0 ? (
                       <div className="py-4 text-center text-xs text-[#526071]">
                         Không có cảnh báo tồn đọng.
@@ -320,10 +402,37 @@ export function AppShell({ user }: { user: NavUserSummary }) {
                       alertsList.map((a) => (
                         <div
                           key={a.id}
-                          className="rounded-lg border border-[#eef2ea] bg-[#f8faf6] p-2 text-xs"
+                          className={`rounded-lg border p-2.5 text-xs transition ${
+                            a.isRead
+                              ? "border-[#eef2ea] bg-white opacity-70"
+                              : "border-[#dce3d5] bg-[#f4f7f1]"
+                          }`}
                         >
-                          <div className="font-semibold text-[#121826]">{a.title}</div>
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="font-semibold text-[#121826]">{a.title}</div>
+                            {!a.isRead && (
+                              <span className="mt-0.5 h-2 w-2 shrink-0 rounded-full bg-red-500" />
+                            )}
+                          </div>
                           <div className="mt-0.5 text-[11px] text-[#526071]">{a.message}</div>
+                          <div className="mt-2 flex items-center justify-end gap-2">
+                            {!a.isRead && (
+                              <button
+                                type="button"
+                                onClick={() => void markAlertRead(a.id)}
+                                className="rounded border border-[#dce3d5] bg-white px-2 py-0.5 text-[11px] font-medium text-[#526071] hover:bg-[#f8faf6]"
+                              >
+                                Đã đọc
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => void openAlertTarget(a)}
+                              className="rounded bg-[#3e5629] px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-[#2f431f]"
+                            >
+                              Đi tới xem →
+                            </button>
+                          </div>
                         </div>
                       ))
                     )}
