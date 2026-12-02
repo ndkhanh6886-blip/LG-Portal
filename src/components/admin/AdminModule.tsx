@@ -15,8 +15,10 @@ import {
   Unlock,
   KeyRound,
   Trash2,
+  FileSpreadsheet,
 } from "lucide-react";
 import { DEFAULT_COMPANY_PROFILE, type CompanyProfile } from "@/lib/company-profile";
+import { ExcelImportPanel } from "@/components/admin/ExcelImportPanel";
 
 interface RoleOpt {
   id: string;
@@ -79,7 +81,7 @@ interface AuditRow {
   createdAt: string;
 }
 
-type AdminSubTab = "company" | "users" | "perm_matrix" | "notif_matrix" | "audit";
+type AdminSubTab = "company" | "users" | "perm_matrix" | "notif_matrix" | "excel_import" | "audit";
 
 export function AdminModule() {
   const [subTab, setSubTab] = useState<AdminSubTab>("company");
@@ -234,6 +236,7 @@ export function AdminModule() {
               ["users", "Nhân sự & Vai trò kiêm nhiệm", Users],
               ["perm_matrix", "Ma trận Phân quyền riêng", ShieldCheck],
               ["notif_matrix", "Ma trận Thông báo cá nhân", Bell],
+              ["excel_import", "Nhập dữ liệu Excel", FileSpreadsheet],
               ["audit", "Nhật ký Kiểm toán", History],
             ] as const
           ).map(([k, label, Icon]) => (
@@ -784,7 +787,10 @@ export function AdminModule() {
         </div>
       )}
 
-      {/* SUB-TAB 5: AUDIT LOGS */}
+      {/* SUB-TAB 5: BULK EXCEL IMPORT */}
+      {subTab === "excel_import" && <ExcelImportPanel />}
+
+      {/* SUB-TAB 6: AUDIT LOGS */}
       {subTab === "audit" && (
         <div className="space-y-3">
           <div className="flex gap-2">
