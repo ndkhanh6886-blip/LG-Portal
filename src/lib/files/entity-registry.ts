@@ -8,6 +8,7 @@ import {
   invoices,
   legalContracts,
   legalProductRegistrations,
+  maintenanceOrders,
   payments,
   productionOrderStageLogs,
   rdProjectSteps,
@@ -98,6 +99,13 @@ export const FILE_ENTITY_RULES: Record<string, EntityRule> = {
     accessScope: "DEPT_ONLY",
     departmentCode: "SALES",
     label: "bước cơ hội kinh doanh",
+  },
+  MAINTENANCE_ORDER: {
+    table: maintenanceOrders,
+    idColumn: maintenanceOrders.id,
+    uploadPermissions: ["qc.inspection.write", "assembly.lsx.write", "app.ticket.execute"],
+    accessScope: "PUBLIC_INTERNAL",
+    label: "phiếu bảo trì / sửa chữa thiết bị",
   },
 };
 

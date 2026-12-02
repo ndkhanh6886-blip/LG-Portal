@@ -7,6 +7,7 @@ import {
   deliverySlips,
   deviceCertificates,
   iqcInspections,
+  maintenanceOrders,
   ncrCapaRecords,
   partners,
   productionOrders,
@@ -228,5 +229,27 @@ export async function GET(req: NextRequest) {
     deliveries: deliveryRows,
     appTickets: ticketRows,
     ncrCapa: ncrRows,
+    maintenanceOrders: await db
+      .select({
+        id: maintenanceOrders.id,
+        code: maintenanceOrders.code,
+        targetScope: maintenanceOrders.targetScope,
+        maintenanceType: maintenanceOrders.maintenanceType,
+        deviceSerialNo: maintenanceOrders.deviceSerialNo,
+        title: maintenanceOrders.title,
+        partsReplaced: maintenanceOrders.partsReplaced,
+        scheduledDate: maintenanceOrders.scheduledDate,
+        completedDate: maintenanceOrders.completedDate,
+        status: maintenanceOrders.status,
+      })
+      .from(maintenanceOrders)
+      .where(
+        or(
+          ilike(maintenanceOrders.deviceSerialNo, pattern),
+          ilike(maintenanceOrders.code, pattern)
+        )
+      )
+      .orderBy(desc(maintenanceOrders.createdAt))
+      .limit(10),
   });
 }
