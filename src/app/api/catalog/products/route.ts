@@ -1,11 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { and, desc, eq, ilike, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, sql } from "drizzle-orm";
+import { productSearchCondition } from "@/lib/search";
 import { db } from "@/db";
 import { products } from "@/db/schema";
 import { requireAuth } from "@/lib/auth/rbac";
 import { normalizeCode, removeVietnameseTones } from "@/lib/text";
 import { writeAuditLog } from "@/lib/audit";
+import { parsePagination, pgErrorCode, withApi } from "@/lib/http";
 
 const createProductSchema = z.object({
   sku: z.string().trim().min(1, "Mã hàng (SKU) là bắt buộc.").max(64),
@@ -23,29 +25,27 @@ const createProductSchema = z.object({
   standardAccessories: z.string().optional().nullable(),
 });
 
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
   const auth = await requireAuth("catalog.product.read");
   if ("errorResponse" in auth) return auth.errorResponse;
 
   const { searchParams } = new URL(req.url);
   const q = (searchParams.get("q") ?? "").trim();
   const group = (searchParams.get("group") ?? "").trim();
-  const page = Math.max(1, Number(searchParams.get("page") ?? 1));
-  const pageSize = Math.min(100, Math.max(1, Number(searchParams.get("pageSize") ?? 25)));
+  // lookup=1: dropdown mode for forms — up to 2000 active rows ordered by code, so pickers are
+  // never silently truncated at the 100-row page limit.
+  const lookup = searchParams.get("lookup") === "1";
+  const { page, pageSize } = parsePagination(searchParams, {
+    defaultSize: lookup ? 2000 : 25,
+    maxSize: lookup ? 2000 : 100,
+  });
 
   const conditions = [eq(products.isActive, true)];
   if (group) {
     conditions.push(eq(products.itemGroup, group));
   }
   if (q) {
-    const qNorm = removeVietnameseTones(q);
-    conditions.push(
-      or(
-        ilike(products.sku, `%${q}%`),
-        ilike(products.name, `%${q}%`),
-        ilike(products.nameUnaccent, `%${qNorm}%`)
-      )!
-    );
+    conditions.push(productSearchCondition(q));
   }
 
   const whereClause = and(...conditions);
@@ -58,7 +58,7 @@ export async function GET(req: NextRequest) {
     .select()
     .from(products)
     .where(whereClause)
-    .orderBy(desc(products.createdAt))
+    .orderBy(lookup ? asc(products.sku) : desc(products.createdAt))
     .limit(pageSize)
     .offset((page - 1) * pageSize);
 
@@ -73,7 +73,7 @@ export async function GET(req: NextRequest) {
   });
 }
 
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   const auth = await requireAuth("catalog.product.write");
   if ("errorResponse" in auth) return auth.errorResponse;
 
@@ -131,8 +131,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ item: created }, { status: 201 });
   } catch (err: unknown) {
-    const pgErr = err as { code?: string };
-    if (pgErr?.code === "23505") {
+    if (pgErrorCode(err) === "23505") {
       return NextResponse.json(
         {
           error: `Mã hàng "${skuNorm}" đã tồn tại trong danh mục (mỗi NVL/sản phẩm chỉ có 1 mã duy nhất).`,
@@ -144,3 +143,6 @@ export async function POST(req: NextRequest) {
     throw err;
   }
 }
+
+export const GET = withApi(handleGET);
+export const POST = withApi(handlePOST);

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   deliverySlipItems,
@@ -13,11 +13,12 @@ import {
   goodsReceipts,
   products,
 } from "@/db/schema";
-import { requireAuth } from "@/lib/auth/rbac";
+import { assertAnyPermission, canActForDepartment, hasPermission, requireAuth } from "@/lib/auth/rbac";
 import { InventoryError, postDeptMaterialMovement } from "@/lib/inventory/ledger.service";
 import { nextDocumentCode, getVietnamPeriodYymm } from "@/lib/sequence";
 import { normalizeCode } from "@/lib/text";
 import { writeAuditLog } from "@/lib/audit";
+import { optionalUuidQuery, withApi } from "@/lib/http";
 
 const actionSchema = z.discriminatedUnion("action", [
   z.object({
@@ -45,16 +46,30 @@ const actionSchema = z.discriminatedUnion("action", [
   }),
 ]);
 
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
   const auth = await requireAuth();
   if ("errorResponse" in auth) return auth.errorResponse;
+  await assertAnyPermission(
+    auth.user,
+    ["warehouse.dept_nvl.manage", "warehouse.stock.read"],
+    "Bạn không có quyền xem tồn NVL tại bộ phận."
+  );
 
   const { searchParams } = new URL(req.url);
-  const departmentId = (searchParams.get("departmentId") ?? "").trim();
+  const departmentId = optionalUuidQuery(searchParams, "departmentId");
 
-  const whereClause = departmentId
-    ? eq(deptMaterialBalances.departmentId, departmentId)
-    : undefined;
+  // Warehouse (stock.read) and BOD/Admin see every department; department staff only their own.
+  const seesAll =
+    hasPermission(auth.user, "warehouse.stock.read") ||
+    auth.user.isAdmin ||
+    auth.user.departmentCodes.has("BOD");
+  const conditions = [];
+  if (departmentId) conditions.push(eq(deptMaterialBalances.departmentId, departmentId));
+  if (!seesAll) {
+    const own = Array.from(auth.user.departmentIds);
+    conditions.push(own.length > 0 ? inArray(deptMaterialBalances.departmentId, own) : sql`false`);
+  }
+  const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
 
   const balances = await db
     .select({
@@ -79,7 +94,7 @@ export async function GET(req: NextRequest) {
   return NextResponse.json({ items: balances });
 }
 
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   const auth = await requireAuth("warehouse.dept_nvl.manage");
   if ("errorResponse" in auth) return auth.errorResponse;
 
@@ -101,8 +116,22 @@ export async function POST(req: NextRequest) {
   try {
     const data = parsed.data;
 
+    if (data.action !== "receive_pg" && !canActForDepartment(auth.user, data.departmentId)) {
+      throw new InventoryError(
+        "Bạn chỉ được thao tác NVL của bộ phận mình đang công tác.",
+        "DEPT_SCOPE_FORBIDDEN",
+        403
+      );
+    }
+
     if (data.action === "receive_pg") {
       const result = await db.transaction(async (tx) => {
+        const lockedRes = await tx.execute<{ id: string }>(
+          sql`SELECT id FROM delivery_slips WHERE id = ${data.deliverySlipId} FOR UPDATE`
+        );
+        if (lockedRes.rows.length === 0) {
+          throw new InventoryError("Không tìm thấy phiếu xuất kho.", "NOT_FOUND", 404);
+        }
         const [slip] = await tx
           .select()
           .from(deliverySlips)
@@ -112,8 +141,30 @@ export async function POST(req: NextRequest) {
         if (!slip || slip.slipType !== "PR_DEPT_ISSUE" || !slip.targetDepartmentId) {
           throw new InventoryError("Phiếu xuất không phải phiếu cấp NVL cho bộ phận.", "INVALID_SLIP", 400);
         }
-        if (slip.status !== "ISSUED") {
-          throw new InventoryError("Chỉ xác nhận nhận hàng đối với PG đang ở trạng thái Đã xuất.", "INVALID_STATE", 409);
+        if (!canActForDepartment(auth.user, slip.targetDepartmentId)) {
+          throw new InventoryError("Chỉ bộ phận nhận hàng mới được xác nhận phiếu này.", "DEPT_SCOPE_FORBIDDEN", 403);
+        }
+        // Flip the status FIRST (row is locked): a double-click or a concurrent request finds
+        // RECEIVED and stops here, so the department balance can never be credited twice.
+        const [flipped] = await tx
+          .update(deliverySlips)
+          .set({
+            status: "RECEIVED",
+            receivedBy: auth.user.id,
+            receivedAt: new Date(),
+            updatedAt: new Date(),
+            version: sql`${deliverySlips.version} + 1`,
+          })
+          .where(and(eq(deliverySlips.id, slip.id), eq(deliverySlips.status, "ISSUED")))
+          .returning({ id: deliverySlips.id });
+        if (!flipped) {
+          throw new InventoryError(
+            slip.status === "RECEIVED"
+              ? `Phiếu ${slip.code} đã được bộ phận xác nhận nhận hàng trước đó.`
+              : "Chỉ xác nhận nhận hàng đối với PG đang ở trạng thái Đã xuất.",
+            "INVALID_STATE",
+            409
+          );
         }
 
         const lines = await tx
@@ -135,10 +186,13 @@ export async function POST(req: NextRequest) {
           });
         }
 
-        await tx
-          .update(deliverySlips)
-          .set({ status: "RECEIVED", receivedBy: auth.user.id, receivedAt: new Date(), updatedAt: new Date() })
-          .where(and(eq(deliverySlips.id, slip.id), eq(deliverySlips.status, "ISSUED")));
+        await writeAuditLog(tx, {
+          actorId: auth.user.id,
+          action: "DEPT_NVL_RECEIVE_PG",
+          entityType: "DELIVERY_SLIP",
+          entityId: slip.id,
+          afterJson: { code: slip.code, lineCount: lines.length },
+        });
 
         return { receivedSlipCode: slip.code };
       });
@@ -243,3 +297,6 @@ export async function POST(req: NextRequest) {
     throw err;
   }
 }
+
+export const GET = withApi(handleGET);
+export const POST = withApi(handlePOST);

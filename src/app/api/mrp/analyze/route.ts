@@ -16,6 +16,7 @@ import { computeMrpForProductionOrder } from "@/lib/mrp/mrp.service";
 import { InventoryError } from "@/lib/inventory/ledger.service";
 import { nextDocumentCode } from "@/lib/sequence";
 import { writeAuditLog } from "@/lib/audit";
+import { withApi } from "@/lib/http";
 
 const mrpActionSchema = z.discriminatedUnion("action", [
   z.object({
@@ -30,7 +31,7 @@ const mrpActionSchema = z.discriminatedUnion("action", [
   }),
 ]);
 
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
   const auth = await requireAuth("assembly.lsx.read");
   if ("errorResponse" in auth) return auth.errorResponse;
 
@@ -51,7 +52,7 @@ export async function GET(req: NextRequest) {
   }
 }
 
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   const auth = await requireAuth("assembly.lsx.write");
   if ("errorResponse" in auth) return auth.errorResponse;
 
@@ -207,3 +208,6 @@ export async function POST(req: NextRequest) {
 
   return NextResponse.json({ item: pr }, { status: 201 });
 }
+
+export const GET = withApi(handleGET);
+export const POST = withApi(handlePOST);

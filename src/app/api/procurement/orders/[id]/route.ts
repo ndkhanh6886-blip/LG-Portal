@@ -1,10 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { purchaseOrders } from "@/db/schema";
-import { hasPermission, requireAuth } from "@/lib/auth/rbac";
+import { goodsReceipts, purchaseOrderItems, purchaseOrders, purchaseRequestItems } from "@/db/schema";
+import { assertAnyPermission, hasPermission, requireAuth } from "@/lib/auth/rbac";
 import { writeAuditLog } from "@/lib/audit";
+import { DomainError, assertUuidParam, parseOrThrow, readJson, withApi } from "@/lib/http";
+import { PO_MACHINE, resolveTransition } from "@/lib/workflow";
 
 const patchPoSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("mark_ordered"), version: z.number().int().min(1) }),
@@ -12,76 +14,107 @@ const patchPoSchema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("cancel"),
     version: z.number().int().min(1),
-    reason: z.string().trim().min(1),
+    reason: z.string().trim().min(3, "Bắt buộc nhập lý do hủy PO (tối thiểu 3 ký tự)."),
   }),
 ]);
 
-export async function PATCH(
-  req: NextRequest,
-  context: { params: Promise<{ id: string }> }
-) {
+/**
+ * PO status changes with an explicit state machine:
+ * DRAFT --approve--> APPROVED --mark_ordered--> ORDERED (--PN confirm--> PARTIAL_RECEIVED/COMPLETED)
+ * DRAFT/APPROVED/ORDERED --cancel--> CANCELED (only while nothing has been received or is pending).
+ */
+async function handlePATCH(req: NextRequest, context: { params: Promise<{ id: string }> }) {
   const auth = await requireAuth("procurement.po.read");
   if ("errorResponse" in auth) return auth.errorResponse;
 
-  const { id } = await context.params;
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "Dữ liệu JSON không hợp lệ." }, { status: 400 });
-  }
+  const id = assertUuidParam((await context.params).id, "đơn mua hàng (PO)");
+  const data = parseOrThrow(patchPoSchema, await readJson(req));
 
-  const parsed = patchPoSchema.safeParse(body);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: parsed.error.issues[0]?.message ?? "Yêu cầu không hợp lệ." },
-      { status: 400 }
+  const updated = await db.transaction(async (tx) => {
+    const locked = await tx.execute<{ id: string }>(
+      sql`SELECT id FROM purchase_orders WHERE id = ${id} FOR UPDATE`
     );
-  }
+    if (locked.rows.length === 0) throw new DomainError("Không tìm thấy PO.", "NOT_FOUND", 404);
+    const [po] = await tx.select().from(purchaseOrders).where(eq(purchaseOrders.id, id)).limit(1);
+    if (!po) throw new DomainError("Không tìm thấy PO.", "NOT_FOUND", 404);
+    if (po.version !== data.version) {
+      throw new DomainError("PO vừa bị thay đổi (409 Conflict). Vui lòng tải lại.", "VERSION_CONFLICT", 409);
+    }
 
-  const data = parsed.data;
-  if (data.action === "approve" && !hasPermission(auth.user, "procurement.po.approve")) {
-    return NextResponse.json(
-      { error: "Chỉ Quản lý / BGĐ mới có quyền duyệt PO." },
-      { status: 403 }
+    const t = resolveTransition(PO_MACHINE, data.action, po.status, `PO ${po.code}`);
+    // Ordering straight from DRAFT implies approval, so only an approver may do it.
+    const perms =
+      data.action === "mark_ordered" && po.status === "DRAFT" ? ["procurement.po.approve"] : [...t.permissions];
+    await assertAnyPermission(
+      auth.user,
+      perms,
+      data.action === "mark_ordered" && po.status === "DRAFT"
+        ? "PO chưa được duyệt: chỉ Quản lý / BGĐ mới được chuyển thẳng sang Đã đặt hàng."
+        : "Bạn không có quyền thực hiện thao tác này trên PO.",
+      { entityType: "PURCHASE_ORDER", entityId: id }
     );
-  }
-  if (
-    data.action === "mark_ordered" &&
-    !hasPermission(auth.user, "procurement.po.write") &&
-    !hasPermission(auth.user, "procurement.po.approve")
-  ) {
-    return NextResponse.json({ error: "Không có quyền chuyển trạng thái PO." }, { status: 403 });
-  }
 
-  const nextStatus =
-    data.action === "cancel" ? "CANCELED" : "ORDERED";
+    const lines = await tx.select().from(purchaseOrderItems).where(eq(purchaseOrderItems.purchaseOrderId, id));
+    if (data.action === "cancel") {
+      if (lines.some((l) => Number(l.receivedQty) > 0)) {
+        throw new DomainError(
+          `Không thể hủy ${po.code}: đã có hàng nhập kho theo PO này.`,
+          "PO_HAS_RECEIPTS",
+          409
+        );
+      }
+      const [pendingPn] = await tx
+        .select({ id: goodsReceipts.id, code: goodsReceipts.code })
+        .from(goodsReceipts)
+        .where(and(eq(goodsReceipts.purchaseOrderId, id), inArray(goodsReceipts.status, ["DRAFT", "PENDING_CONFIRM"])))
+        .limit(1);
+      if (pendingPn) {
+        throw new DomainError(
+          `Không thể hủy ${po.code}: còn phiếu nhập ${pendingPn.code} đang chờ Kho xác nhận.`,
+          "PO_HAS_PENDING_RECEIPTS",
+          409
+        );
+      }
+      // Release the quantities this PO had reserved on the linked PR lines.
+      for (const l of lines) {
+        if (l.purchaseRequestItemId) {
+          await tx
+            .update(purchaseRequestItems)
+            .set({ orderedQty: sql`${purchaseRequestItems.orderedQty} - ${l.quantity}` })
+            .where(eq(purchaseRequestItems.id, l.purchaseRequestItemId));
+        }
+      }
+    }
 
-  const [updated] = await db
-    .update(purchaseOrders)
-    .set({
-      status: nextStatus,
-      approvedBy: data.action === "approve" ? auth.user.id : undefined,
-      approvedAt: data.action === "approve" ? new Date() : undefined,
-      updatedBy: auth.user.id,
-      updatedAt: new Date(),
-      version: sql`${purchaseOrders.version} + 1`,
-    })
-    .where(and(eq(purchaseOrders.id, id), eq(purchaseOrders.version, data.version)))
-    .returning();
+    const approvedNow = data.action === "approve" || (data.action === "mark_ordered" && po.status === "DRAFT");
+    const [u] = await tx
+      .update(purchaseOrders)
+      .set({
+        status: t.to,
+        approvedBy: approvedNow ? auth.user.id : undefined,
+        approvedAt: approvedNow ? new Date() : undefined,
+        statusReason: data.action === "cancel" ? data.reason : undefined,
+        updatedBy: auth.user.id,
+        updatedAt: new Date(),
+        version: sql`${purchaseOrders.version} + 1`,
+      })
+      .where(and(eq(purchaseOrders.id, id), eq(purchaseOrders.version, data.version)))
+      .returning();
+    if (!u) throw new DomainError("PO vừa bị thay đổi (409 Conflict).", "VERSION_CONFLICT", 409);
 
-  if (!updated) {
-    return NextResponse.json({ error: "PO vừa bị thay đổi (409 Conflict)." }, { status: 409 });
-  }
-
-  await writeAuditLog(db, {
-    actorId: auth.user.id,
-    action: `PO_${data.action.toUpperCase()}`,
-    entityType: "PURCHASE_ORDER",
-    entityId: id,
-    reason: "reason" in data ? data.reason : undefined,
-    afterJson: { status: updated.status },
+    await writeAuditLog(tx, {
+      actorId: auth.user.id,
+      action: `PO_${data.action.toUpperCase()}`,
+      entityType: "PURCHASE_ORDER",
+      entityId: id,
+      reason: data.action === "cancel" ? data.reason : undefined,
+      beforeJson: { status: po.status },
+      afterJson: { status: u.status, approvedByActor: approvedNow, isApprover: hasPermission(auth.user, "procurement.po.approve") },
+    });
+    return u;
   });
 
   return NextResponse.json({ item: updated });
 }
+
+export const PATCH = withApi(handlePATCH);

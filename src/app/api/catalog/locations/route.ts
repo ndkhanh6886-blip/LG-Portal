@@ -3,8 +3,9 @@ import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { departments, locations } from "@/db/schema";
 import { requireAuth } from "@/lib/auth/rbac";
+import { withApi } from "@/lib/http";
 
-export async function GET() {
+async function handleGET() {
   const auth = await requireAuth();
   if ("errorResponse" in auth) return auth.errorResponse;
 
@@ -15,3 +16,5 @@ export async function GET() {
 
   return NextResponse.json({ locations: locs, departments: depts });
 }
+
+export const GET = withApi(handleGET);

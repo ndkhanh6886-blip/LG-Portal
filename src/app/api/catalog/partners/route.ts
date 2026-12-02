@@ -1,11 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { and, desc, eq, ilike, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, or, sql } from "drizzle-orm";
+import { partnerSearchCondition } from "@/lib/search";
 import { db } from "@/db";
 import { partners } from "@/db/schema";
 import { requireAuth } from "@/lib/auth/rbac";
 import { normalizeCode, removeVietnameseTones } from "@/lib/text";
 import { writeAuditLog } from "@/lib/audit";
+import { parsePagination, pgErrorCode, withApi } from "@/lib/http";
 
 const createPartnerSchema = z.object({
   code: z.string().trim().min(1, "Mã đối tác là bắt buộc.").max(48),
@@ -19,15 +21,19 @@ const createPartnerSchema = z.object({
   paymentTermDays: z.coerce.number().int().min(0).max(365).default(30),
 });
 
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
   const auth = await requireAuth("catalog.partner.read");
   if ("errorResponse" in auth) return auth.errorResponse;
 
   const { searchParams } = new URL(req.url);
   const q = (searchParams.get("q") ?? "").trim();
   const partnerType = (searchParams.get("partnerType") ?? "").trim();
-  const page = Math.max(1, Number(searchParams.get("page") ?? 1));
-  const pageSize = Math.min(100, Math.max(1, Number(searchParams.get("pageSize") ?? 30)));
+  // lookup=1: dropdown mode for forms (up to 2000 rows ordered by code, never truncated at 100).
+  const lookup = searchParams.get("lookup") === "1";
+  const { page, pageSize } = parsePagination(searchParams, {
+    defaultSize: lookup ? 2000 : 30,
+    maxSize: lookup ? 2000 : 100,
+  });
 
   const conditions = [eq(partners.isActive, true)];
   if (partnerType === "CUSTOMER") {
@@ -36,15 +42,7 @@ export async function GET(req: NextRequest) {
     conditions.push(or(eq(partners.partnerType, "SUPPLIER"), eq(partners.partnerType, "BOTH"))!);
   }
   if (q) {
-    const qNorm = removeVietnameseTones(q);
-    conditions.push(
-      or(
-        ilike(partners.code, `%${q}%`),
-        ilike(partners.name, `%${q}%`),
-        ilike(partners.nameUnaccent, `%${qNorm}%`),
-        ilike(partners.taxCode, `%${q}%`)
-      )!
-    );
+    conditions.push(partnerSearchCondition(q));
   }
 
   const whereClause = and(...conditions);
@@ -57,7 +55,7 @@ export async function GET(req: NextRequest) {
     .select()
     .from(partners)
     .where(whereClause)
-    .orderBy(desc(partners.createdAt))
+    .orderBy(lookup ? asc(partners.code) : desc(partners.createdAt))
     .limit(pageSize)
     .offset((page - 1) * pageSize);
 
@@ -72,7 +70,7 @@ export async function GET(req: NextRequest) {
   });
 }
 
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   const auth = await requireAuth("catalog.partner.write");
   if ("errorResponse" in auth) return auth.errorResponse;
 
@@ -123,7 +121,7 @@ export async function POST(req: NextRequest) {
     }
     return NextResponse.json({ item: created }, { status: 201 });
   } catch (err: unknown) {
-    if ((err as { code?: string })?.code === "23505") {
+    if (pgErrorCode(err) === "23505") {
       return NextResponse.json(
         { error: `Mã đối tác "${codeNorm}" đã tồn tại.`, code: "DUPLICATE_PARTNER_CODE" },
         { status: 409 }
@@ -132,3 +130,6 @@ export async function POST(req: NextRequest) {
     throw err;
   }
 }
+
+export const GET = withApi(handleGET);
+export const POST = withApi(handlePOST);

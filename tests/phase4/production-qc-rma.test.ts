@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, it, expect } from "vitest";
 import { eq } from "drizzle-orm";
 import { db, pool } from "@/db";
 import { locations, productionOrders, products, qcRecords, users } from "@/db/schema";
-import { RD_10_STEPS } from "@/app/api/rd/projects/route";
+import { RD_10_STEPS } from "@/lib/rd/project-steps";
 import { nextDocumentCode } from "@/lib/sequence";
 
 describe("Phase 4 — Production Auto-Lot, QC Constraints & R&D 10-Step Workflow", () => {

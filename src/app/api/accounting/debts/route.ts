@@ -4,9 +4,12 @@ import { z } from "zod";
 import { and, desc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { debtLedgers, partners } from "@/db/schema";
-import { hasPermission, requireAuth } from "@/lib/auth/rbac";
+import { deliverySlipGrossValue, purchaseOrderGrossValue } from "@/lib/accounting/source-value";
+import { requireAuth } from "@/lib/auth/rbac";
+import { debtScopeCondition } from "@/lib/accounting/scope";
 import { computeDebtState, getTodayVietnamDateStr } from "@/lib/accounting/debt-calc";
 import { writeAuditLog } from "@/lib/audit";
+import { DomainError, dateOnly, parseOrThrow, pgErrorCode, readJson, withApi } from "@/lib/http";
 
 const createDebtSchema = z.object({
   debtType: z.enum(["AR", "AP"]),
@@ -14,11 +17,11 @@ const createDebtSchema = z.object({
   sourceType: z.enum(["DELIVERY_SLIP", "PURCHASE_ORDER"]),
   sourceId: z.string().uuid(),
   /** Actual obligation (reconciled against PGH for AR, or actual PN + terms for AP) */
-  totalObligation: z.coerce.number().positive("Nghĩa vụ công nợ phải > 0."),
-  dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+  totalObligation: z.coerce.number().positive("Nghĩa vụ công nợ phải > 0.").max(1e14).optional(),
+  dueDate: dateOnly.optional().nullable(),
 });
 
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
   const auth = await requireAuth("accounting.debt.read");
   if ("errorResponse" in auth) return auth.errorResponse;
 
@@ -26,18 +29,13 @@ export async function GET(req: NextRequest) {
   const debtType = (searchParams.get("debtType") ?? "").trim();
   const format = (searchParams.get("format") ?? "json").toLowerCase();
 
-  const canReadAll = hasPermission(auth.user, "accounting.debt.read_all");
+  const scope = debtScopeCondition(auth.user);
   const conditions = [];
   if (debtType === "AR" || debtType === "AP") {
     conditions.push(eq(debtLedgers.debtType, debtType));
   }
-  // ABAC Data Scoping: Sales reps only view AR of their assigned customers
-  if (!canReadAll && auth.user.departmentCodes.has("SALES")) {
-    conditions.push(eq(debtLedgers.debtType, "AR"));
-    conditions.push(eq(partners.assignedSalesId, auth.user.id));
-  } else if (!canReadAll && auth.user.departmentCodes.has("PROCUREMENT")) {
-    conditions.push(eq(debtLedgers.debtType, "AP"));
-  }
+  // ABAC Data Scoping (Sales: own customers' AR, Procurement: AP, others: none)
+  if (scope) conditions.push(scope);
 
   const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
   const rows = await db
@@ -120,65 +118,88 @@ export async function GET(req: NextRequest) {
   return NextResponse.json({ items: enriched });
 }
 
-export async function POST(req: NextRequest) {
+/** Server-side value of the source document (AR = PG incl. VAT, AP = PO grandTotal). */
+async function sourceDocumentValue(
+  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+  data: z.infer<typeof createDebtSchema>
+): Promise<{ partnerId: string; value: number; label: string }> {
+  if (data.debtType === "AR") {
+    if (data.sourceType !== "DELIVERY_SLIP") {
+      throw new DomainError("Công nợ phải thu (AR) phải lập theo Phiếu giao hàng (PG).", "INVALID_SOURCE", 400);
+    }
+    const pg = await deliverySlipGrossValue(tx, data.sourceId);
+    if (pg.status !== "ISSUED" && pg.status !== "RECEIVED") {
+      throw new DomainError(`PG ${pg.code} chưa phát hành hoặc đã hủy.`, "SOURCE_NOT_ISSUED", 409);
+    }
+    return { partnerId: pg.partnerId, value: pg.value, label: pg.code };
+  }
+  if (data.sourceType !== "PURCHASE_ORDER") {
+    throw new DomainError("Công nợ phải trả (AP) phải lập theo Đơn mua hàng (PO).", "INVALID_SOURCE", 400);
+  }
+  const po = await purchaseOrderGrossValue(tx, data.sourceId);
+  if (!["APPROVED", "ORDERED", "PARTIAL_RECEIVED", "COMPLETED"].includes(po.status)) {
+    throw new DomainError(`PO ${po.code} chưa duyệt hoặc đã hủy.`, "SOURCE_NOT_APPROVED", 409);
+  }
+  return { partnerId: po.partnerId, value: po.value, label: po.code };
+}
+
+async function handlePOST(req: NextRequest) {
   const auth = await requireAuth("accounting.payment.write");
   if ("errorResponse" in auth) return auth.errorResponse;
 
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "Dữ liệu JSON không hợp lệ." }, { status: 400 });
-  }
-
-  const parsed = createDebtSchema.safeParse(body);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: parsed.error.issues[0]?.message ?? "Dữ liệu công nợ không hợp lệ." },
-      { status: 400 }
-    );
-  }
-
-  const data = parsed.data;
-  const calc = computeDebtState({
-    totalObligation: data.totalObligation,
-    paidAmount: 0,
-    dueDate: data.dueDate ?? null,
-  });
+  const data = parseOrThrow(createDebtSchema, await readJson(req), "Dữ liệu công nợ không hợp lệ.");
 
   try {
-    const [created] = await db
-      .insert(debtLedgers)
-      .values({
-        debtType: data.debtType,
-        partnerId: data.partnerId,
-        sourceType: data.sourceType,
-        sourceId: data.sourceId,
-        totalObligation: data.totalObligation.toFixed(2),
-        paidAmount: "0.00",
-        dueDate: data.dueDate ?? null,
-        paymentStatus: calc.paymentStatus,
-        overdueStatus: calc.overdueStatus,
-      })
-      .returning();
-
-    if (created) {
-      await writeAuditLog(db, {
+    const created = await db.transaction(async (tx) => {
+      const src = await sourceDocumentValue(tx, data);
+      if (src.partnerId !== data.partnerId) {
+        throw new DomainError(`Đối tượng công nợ không khớp với chứng từ ${src.label}.`, "PARTNER_MISMATCH", 400);
+      }
+      // Obligation defaults to the document value and may be reconciled down, never above it.
+      const obligation = data.totalObligation ?? src.value;
+      if (obligation <= 0) {
+        throw new DomainError("Nghĩa vụ công nợ phải > 0.", "INVALID_AMOUNT", 400);
+      }
+      if (obligation > src.value + 0.005) {
+        throw new DomainError(
+          `Nghĩa vụ công nợ (${obligation.toLocaleString("vi-VN")} đ) vượt giá trị chứng từ ${src.label} (${src.value.toLocaleString("vi-VN")} đ).`,
+          "OBLIGATION_EXCEEDS_SOURCE",
+          400
+        );
+      }
+      const calc = computeDebtState({ totalObligation: obligation, paidAmount: 0, dueDate: data.dueDate ?? null });
+      const [row] = await tx
+        .insert(debtLedgers)
+        .values({
+          debtType: data.debtType,
+          partnerId: data.partnerId,
+          sourceType: data.sourceType,
+          sourceId: data.sourceId,
+          totalObligation: obligation.toFixed(2),
+          paidAmount: "0.00",
+          dueDate: data.dueDate ?? null,
+          paymentStatus: calc.paymentStatus,
+          overdueStatus: calc.overdueStatus,
+        })
+        .returning();
+      if (!row) throw new Error("Failed to create debt ledger");
+      await writeAuditLog(tx, {
         actorId: auth.user.id,
         action: "DEBT_LEDGER_CREATE",
         entityType: "DEBT_LEDGER",
-        entityId: created.id,
-        afterJson: created,
+        entityId: row.id,
+        afterJson: { ...row, sourceValue: src.value },
       });
-    }
+      return row;
+    });
     return NextResponse.json({ item: created }, { status: 201 });
   } catch (err: unknown) {
-    if ((err as { code?: string })?.code === "23505") {
-      return NextResponse.json(
-        { error: "Chứng từ gốc này đã được tạo sổ công nợ trước đó." },
-        { status: 409 }
-      );
+    if (pgErrorCode(err) === "23505") {
+      throw new DomainError("Chứng từ gốc này đã được tạo sổ công nợ trước đó.", "DUPLICATE", 409);
     }
     throw err;
   }
 }
+
+export const GET = withApi(handleGET);
+export const POST = withApi(handlePOST);

@@ -131,11 +131,27 @@ describe("FULL E2E BUSINESS LOGIC & SECURITY QA SUITE (All 9 Modules, 12 Roles)"
     const validPdf = new Blob([new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37])], {
       type: "application/pdf",
     });
+    // Attaching to a non-existent document is refused (parent existence is verified server-side)
+    const orphanFd = new FormData();
+    orphanFd.append("file", validPdf, "orphan.pdf");
+    orphanFd.append("entityType", "LEGAL_CONTRACT");
+    orphanFd.append("entityId", crypto.randomUUID());
+    const orphanUp = await api("/api/files/upload", { method: "POST", cookie: cookies.qa_legal, formData: orphanFd });
+    expect(orphanUp.status).toBe(404);
+
+    const contract = await api<{ item: { id: string } }>("/api/legal/contracts", {
+      method: "POST",
+      cookie: cookies.qa_legal,
+      json: { contractType: "NDA", title: `QA NDA ${Date.now()}`, isConfidential: true },
+    });
+    expect(contract.status).toBe(201);
+
     const fd = new FormData();
     fd.append("file", validPdf, "hop-dong-mat.pdf");
     fd.append("entityType", "LEGAL_CONTRACT");
-    fd.append("entityId", crypto.randomUUID());
-    fd.append("accessScope", "LEGAL_CONFIDENTIAL");
+    fd.append("entityId", contract.body.item.id);
+    // Client-supplied scope is ignored: LEGAL_CONTRACT files are always LEGAL_CONFIDENTIAL
+    fd.append("accessScope", "PUBLIC_INTERNAL");
 
     const upRes = await api<{ file: { id: string; storageKey: string } }>("/api/files/upload", {
       method: "POST",
@@ -230,6 +246,48 @@ describe("FULL E2E BUSINESS LOGIC & SECURITY QA SUITE (All 9 Modules, 12 Roles)"
     );
     expect(poRes.status).toBe(201);
     const po = poRes.body.item;
+
+    // Receiving against a DRAFT (unapproved) PO is blocked
+    const pnDraftPo = await api("/api/warehouse/receipts", {
+      method: "POST",
+      cookie: cookies.qa_warehouse,
+      json: {
+        receiptType: "PO_NVL_OEM",
+        locationId: hoLocId,
+        purchaseOrderId: po.id,
+        receiptDate: "2026-12-02",
+        items: [{ productId: nvlProductId, lotCode: `QA-PO-${tag}`, quantity: 20, unitCost: 1850000 }],
+      },
+    });
+    expect(pnDraftPo.status).toBe(409);
+
+    // Procurement cannot approve its own PO; Manager approves
+    const selfApprove = await api(`/api/procurement/orders/${po.id}`, {
+      method: "PATCH",
+      cookie: cookies.qa_procurement,
+      json: { action: "approve", version: po.version },
+    });
+    expect(selfApprove.status).toBe(403);
+    const poApprove = await api(`/api/procurement/orders/${po.id}`, {
+      method: "PATCH",
+      cookie: cookies.qa_manager,
+      json: { action: "approve", version: po.version },
+    });
+    expect(poApprove.status).toBe(200);
+
+    // Over-receipt against the PO is blocked (ordered 20)
+    const overPn = await api("/api/warehouse/receipts", {
+      method: "POST",
+      cookie: cookies.qa_warehouse,
+      json: {
+        receiptType: "PO_NVL_OEM",
+        locationId: hoLocId,
+        purchaseOrderId: po.id,
+        receiptDate: "2026-12-02",
+        items: [{ productId: nvlProductId, lotCode: `QA-PO-${tag}`, quantity: 21, unitCost: 1850000 }],
+      },
+    });
+    expect(overPn.status).toBe(400);
 
     // Warehouse creates & confirms PN linked to PO -> PO status & receivedQty MUST auto-sync to COMPLETED!
     const pnRes = await api<{ item: { id: string; version: number } }>("/api/warehouse/receipts", {
@@ -534,6 +592,46 @@ describe("FULL E2E BUSINESS LOGIC & SECURITY QA SUITE (All 9 Modules, 12 Roles)"
       v = step.body.item.version;
     }
 
+    // QC must record a measurement for every parameter of the product's active protocol
+    const protoRes = await api<{
+      items: Array<{
+        parameters: Array<{ id: string; evalType: string; minValue: string | null; maxValue: string | null }>;
+      }>;
+    }>(`/api/qc/protocols?productId=${demoProductId}`, { cookie: cookies.qa_qc });
+    expect(protoRes.status).toBe(200);
+    const params = protoRes.body.items[0]?.parameters ?? [];
+    const measurements = params.map((p) => ({
+      parameterId: p.id,
+      measuredValue:
+        p.evalType === "PASS_FAIL"
+          ? "PASS"
+          : String(
+              p.minValue !== null && p.maxValue !== null
+                ? (Number(p.minValue) + Number(p.maxValue)) / 2
+                : p.minValue !== null
+                  ? Number(p.minValue)
+                  : Number(p.maxValue ?? 0)
+            ),
+    }));
+
+    if (params.length > 0) {
+      const incomplete = await api("/api/qc/inspections", {
+        method: "POST",
+        cookie: cookies.qa_qc,
+        json: {
+          productionOrderId: lsx.id,
+          hwStatus: "PASS",
+          swStatus: "PASS",
+          perfStatus: "PASS",
+          inspectedQty: 2,
+          passedQty: 2,
+          failedQty: 0,
+          measurements: measurements.slice(1),
+        },
+      });
+      expect(incomplete.status).toBe(400);
+    }
+
     // QC inspects 2, passes 2
     const qcRes = await api<{ item: { id: string } }>("/api/qc/inspections", {
       method: "POST",
@@ -546,6 +644,7 @@ describe("FULL E2E BUSINESS LOGIC & SECURITY QA SUITE (All 9 Modules, 12 Roles)"
         inspectedQty: 2,
         passedQty: 2,
         failedQty: 0,
+        measurements,
       },
     });
     expect(qcRes.status).toBe(201);

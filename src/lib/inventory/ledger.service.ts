@@ -8,16 +8,13 @@ import {
   warehouseStockLedger,
 } from "@/db/schema";
 import { normalizeCode } from "@/lib/text";
+import { DomainError } from "@/lib/http";
 
-export class InventoryError extends Error {
-  public readonly statusCode: number;
-  public readonly code: string;
-
+/** Inventory rule violation; a DomainError so withApi() maps it to the right HTTP status. */
+export class InventoryError extends DomainError {
   constructor(message: string, code = "INVENTORY_ERROR", statusCode = 400) {
-    super(message);
+    super(message, code, statusCode);
     this.name = "InventoryError";
-    this.code = code;
-    this.statusCode = statusCode;
   }
 }
 

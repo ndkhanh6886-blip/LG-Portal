@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import { firstHttpError, safeJson } from "@/lib/client/api";
 import { Plus, RefreshCw, CheckCircle2, AlertTriangle, Lock, Upload, FileText, RotateCcw } from "lucide-react";
 
 interface AttachedFile {
@@ -98,17 +99,19 @@ export function LegalModule() {
     setError(null);
     try {
       const [pRes, partRes, rRes, cRes] = await Promise.all([
-        fetch("/api/catalog/products?pageSize=100"),
-        fetch("/api/catalog/partners?pageSize=100"),
+        fetch("/api/catalog/products?lookup=1"),
+        fetch("/api/catalog/partners?lookup=1"),
         fetch("/api/legal/registrations"),
         fetch("/api/legal/contracts"),
       ]);
+      const httpWarning = firstHttpError(pRes, partRes, rRes, cRes);
       const [pData, partData, rData, cData] = await Promise.all([
-        pRes.json(),
-        partRes.json(),
-        rRes.json(),
-        cRes.ok ? cRes.json() : { items: [] },
+        safeJson(pRes),
+        safeJson(partRes),
+        safeJson(rRes),
+        safeJson(cRes),
       ]);
+      if (httpWarning) setError(httpWarning);
       setProducts(pData.items ?? []);
       setPartners(partData.items ?? []);
       setRegs(rData.items ?? []);

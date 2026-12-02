@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import { apiJson, firstHttpError, safeJson } from "@/lib/client/api";
 import { Download, Lock, Plus, RefreshCw, CheckCircle2, AlertTriangle, Trash2 } from "lucide-react";
 
 interface ProductRow {
@@ -193,19 +194,21 @@ export function WarehouseModule() {
         fetch(`/api/procurement/orders?pageSize=30`),
         fetch(`/api/sales/orders?pageSize=30`),
       ]);
+      const httpWarning = firstHttpError(pRes, sRes, rRes, gRes, dRes, poRes, soRes);
       if (!pRes.ok || !sRes.ok) {
         setError("Không thể tải dữ liệu kho từ máy chủ. Vui lòng kiểm tra phiên đăng nhập.");
         return;
       }
       const [pData, sData, rData, gData, dData, poData, soData] = await Promise.all([
-        pRes.json(),
-        sRes.json(),
-        rRes.json(),
-        gRes.json(),
-        dRes.json(),
-        poRes.ok ? poRes.json() : { items: [] },
-        soRes.ok ? soRes.json() : { items: [] },
+        safeJson(pRes),
+        safeJson(sRes),
+        safeJson(rRes),
+        safeJson(gRes),
+        safeJson(dRes),
+        safeJson(poRes),
+        safeJson(soRes),
       ]);
+      if (httpWarning) setError(httpWarning);
       setProducts(pData.items ?? []);
       setStock(sData.items ?? []);
       setReceipts(rData.items ?? []);
@@ -393,6 +396,25 @@ export function WarehouseModule() {
       await loadData();
     } catch {
       setError("Lỗi kết nối khi xuất kho.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleSlipAction(slip: SlipRow, payload: Record<string, unknown>, successMsg: string) {
+    if (submitting) return;
+    setSubmitting(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await apiJson(`/api/warehouse/slips/${slip.id}`, {
+        method: "PATCH",
+        json: { ...payload, version: slip.version },
+      });
+      setNotice(successMsg);
+      await loadData();
+    } catch (err) {
+      setError((err as Error).message);
     } finally {
       setSubmitting(false);
     }
@@ -1157,6 +1179,32 @@ export function WarehouseModule() {
                       {s.items.map((i) => `${i.sku} × ${Number(i.quantity)}`).join(", ")}
                     </div>
                   </div>
+                  <div className="flex items-center gap-1.5">
+                  {s.status === "PREPARING" && (
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => void handleSlipAction(s, { action: "issue" }, `Đã phát hành ${s.code} và trừ tồn kho.`)}
+                      className="rounded bg-[#3e5629] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#2f431f]"
+                    >
+                      Phát hành
+                    </button>
+                  )}
+                  {(s.status === "PREPARING" || s.status === "ISSUED") && (
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      title="Chỉ Quản lý có quyền hủy PG; PG đã phát hành sẽ được đảo bút toán tồn kho."
+                      onClick={() => {
+                        const reason = window.prompt(`Lý do hủy ${s.code} (bắt buộc):`);
+                        if (!reason || reason.trim().length < 3) return;
+                        void handleSlipAction(s, { action: "cancel", reason: reason.trim() }, `Đã hủy ${s.code}.`);
+                      }}
+                      className="rounded border border-red-300 px-2 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-50"
+                    >
+                      Hủy PG
+                    </button>
+                  )}
                   {s.slipType === "PR_DEPT_ISSUE" && s.status === "ISSUED" ? (
                     <button
                       type="button"
@@ -1176,6 +1224,7 @@ export function WarehouseModule() {
                       {s.status}
                     </span>
                   )}
+                  </div>
                 </div>
               ))}
             </div>

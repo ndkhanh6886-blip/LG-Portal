@@ -1,4 +1,4 @@
-import { and, eq, lt, sql } from "drizzle-orm";
+import { and, eq, inArray, lt, notInArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   alerts,
@@ -16,6 +16,24 @@ import {
   warehouseStockBalances,
 } from "@/db/schema";
 import { computeDebtState, getTodayVietnamDateStr } from "@/lib/accounting/debt-calc";
+
+/** Arbitrary constant key for pg advisory lock of the alert sweep. */
+const ALERT_SWEEP_LOCK_KEY = 7_302_026;
+
+/** Alert codes owned by this sweep (only these are auto-resolved). */
+const SWEEP_ALERT_CODES = [
+  "CB01",
+  "CB04",
+  "CB13",
+  "CB16",
+  "CB18",
+  "ACC_INVOICE_MISMATCH",
+  "ACC_MISSING_DUE_DATE",
+  "ACC_UNCONFIRMED_PAYMENT",
+  "APP_DEMO_OVERDUE",
+  "LEG_CONTRACT_EXPIRING",
+  "LEG_REG_EXPIRING",
+] as const;
 
 interface AlertCandidate {
   alertCode: string;
@@ -35,6 +53,8 @@ export async function runAlertEvaluationSweep(): Promise<{
   evaluatedAt: string;
   activeCount: number;
   createdCount: number;
+  resolvedCount: number;
+  skipped: boolean;
 }> {
   const todayStr = getTodayVietnamDateStr();
   const candidates: AlertCandidate[] = [];
@@ -283,29 +303,46 @@ export async function runAlertEvaluationSweep(): Promise<{
     });
   }
 
-  // Upsert candidates (deduplicated via partial unique index alerts_active_dedup_uq)
-  let createdCount = 0;
-  for (const c of candidates) {
-    const inserted = await db
-      .insert(alerts)
-      .values({
-        alertCode: c.alertCode,
-        dedupKey: c.dedupKey,
-        severity: c.severity,
-        title: c.title,
-        message: c.message,
-        entityType: c.entityType,
-        entityId: c.entityId,
-        status: "ACTIVE",
-      })
-      .onConflictDoNothing()
+  // Persist inside one transaction guarded by an advisory lock so that a scheduled sweep and a
+  // manual "Quét ngay" never interleave. Conditions that no longer hold are auto-resolved.
+  const { createdCount, resolvedCount, skipped } = await db.transaction(async (tx) => {
+    const lockRes = await tx.execute<{ locked: boolean }>(
+      sql`SELECT pg_try_advisory_xact_lock(${ALERT_SWEEP_LOCK_KEY}) AS locked`
+    );
+    if (!lockRes.rows[0]?.locked) return { createdCount: 0, resolvedCount: 0, skipped: true };
+
+    const uniqueCandidates = [...new Map(candidates.map((c) => [c.dedupKey, c])).values()];
+    let created = 0;
+    for (let i = 0; i < uniqueCandidates.length; i += 500) {
+      const chunk = uniqueCandidates.slice(i, i + 500);
+      const inserted = await tx
+        .insert(alerts)
+        .values(chunk.map((c) => ({ ...c, status: "ACTIVE" })))
+        .onConflictDoNothing()
+        .returning({ id: alerts.id });
+      created += inserted.length;
+    }
+
+    const activeKeys = uniqueCandidates.map((c) => c.dedupKey);
+    const resolved = await tx
+      .update(alerts)
+      .set({ status: "RESOLVED", resolvedAt: new Date() })
+      .where(
+        and(
+          inArray(alerts.status, ["ACTIVE", "ESCALATED"]),
+          inArray(alerts.alertCode, [...SWEEP_ALERT_CODES]),
+          activeKeys.length > 0 ? notInArray(alerts.dedupKey, activeKeys) : undefined
+        )
+      )
       .returning({ id: alerts.id });
-    if (inserted.length > 0) createdCount += 1;
-  }
+    return { createdCount: created, resolvedCount: resolved.length, skipped: false };
+  });
 
   return {
     evaluatedAt: new Date().toISOString(),
     activeCount: candidates.length,
     createdCount,
+    resolvedCount,
+    skipped,
   };
 }

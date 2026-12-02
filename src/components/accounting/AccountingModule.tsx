@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import { firstHttpError, safeJson } from "@/lib/client/api";
 import { Download, RefreshCw, CheckCircle2, AlertTriangle, Plus, Upload, FileText, XCircle } from "lucide-react";
 
 interface AttachedFile {
@@ -92,7 +93,7 @@ export function AccountingModule() {
 
   const [selDebtId, setSelDebtId] = useState("");
   const [payKind, setPayKind] = useState<"PARTIAL" | "FULL">("PARTIAL");
-  const [payAmount, setPayAmount] = useState("1000000");
+  const [payAmount, setPayAmount] = useState("");
 
   const [invDir, setInvDir] = useState<"AR_CUSTOMER" | "AP_SUPPLIER">("AR_CUSTOMER");
   const [invPgId, setInvPgId] = useState("");
@@ -108,18 +109,20 @@ export function AccountingModule() {
         fetch("/api/accounting/debts"),
         fetch("/api/accounting/payments"),
         fetch("/api/accounting/invoices"),
-        fetch("/api/catalog/partners?pageSize=100"),
+        fetch("/api/catalog/partners?lookup=1"),
         fetch("/api/warehouse/slips?pageSize=50"),
         fetch("/api/procurement/orders?pageSize=50"),
       ]);
+      const httpWarning = firstHttpError(dRes, pRes, iRes, partRes, sRes, poRes);
       const [dData, pData, iData, partData, sData, poData] = await Promise.all([
-        dRes.json(),
-        pRes.json(),
-        iRes.json(),
-        partRes.json(),
-        sRes.ok ? sRes.json() : { items: [] },
-        poRes.ok ? poRes.json() : { items: [] },
+        safeJson(dRes),
+        safeJson(pRes),
+        safeJson(iRes),
+        safeJson(partRes),
+        safeJson(sRes),
+        safeJson(poRes),
       ]);
+      if (httpWarning) setError(httpWarning);
       setDebts(dData.items ?? []);
       setPayments(pData.items ?? []);
       setInvoices(iData.items ?? []);

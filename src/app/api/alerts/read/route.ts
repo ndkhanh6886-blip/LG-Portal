@@ -1,9 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { alerts, notifications } from "@/db/schema";
 import { requireAuth } from "@/lib/auth/rbac";
+import { visibleAlertEntityTypes } from "@/lib/alerts/visibility";
+import { parseOrThrow, readJson, withApi } from "@/lib/http";
 
 const markReadSchema = z.discriminatedUnion("mode", [
   z.object({
@@ -16,57 +18,49 @@ const markReadSchema = z.discriminatedUnion("mode", [
 ]);
 
 /**
- * Persists per-user read acknowledgement for alerts in `notifications` table.
+ * Persists per-user read acknowledgement for alerts in `notifications` table
+ * (single set-based upsert; unique index notifications_user_alert_uq prevents duplicates).
  */
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   const auth = await requireAuth();
   if ("errorResponse" in auth) return auth.errorResponse;
 
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "Dữ liệu JSON không hợp lệ." }, { status: 400 });
-  }
+  const data = parseOrThrow(markReadSchema, await readJson(req));
+  const allowedTypes = visibleAlertEntityTypes(auth.user);
+  if (allowedTypes.length === 0) return NextResponse.json({ ok: true, markedCount: 0 });
 
-  const parsed = markReadSchema.safeParse(body);
-  if (!parsed.success) {
-    return NextResponse.json({ error: "Yêu cầu không hợp lệ." }, { status: 400 });
-  }
+  const conditions = [inArray(alerts.entityType, allowedTypes)];
+  if (data.mode === "single") conditions.push(eq(alerts.id, data.alertId));
+  else conditions.push(inArray(alerts.status, ["ACTIVE", "ESCALATED"]));
 
-  const targetAlerts =
-    parsed.data.mode === "single"
-      ? await db.select().from(alerts).where(eq(alerts.id, parsed.data.alertId)).limit(1)
-      : await db
-          .select()
-          .from(alerts)
-          .where(inArray(alerts.status, ["ACTIVE", "ESCALATED"]))
-          .limit(100);
+  const targetAlerts = await db
+    .select()
+    .from(alerts)
+    .where(and(...conditions))
+    .limit(500);
 
-  for (const a of targetAlerts) {
-    const [existing] = await db
-      .select({ id: notifications.id })
-      .from(notifications)
-      .where(and(eq(notifications.userId, auth.user.id), eq(notifications.alertId, a.id)))
-      .limit(1);
-
-    if (existing) {
-      await db
-        .update(notifications)
-        .set({ isRead: true })
-        .where(eq(notifications.id, existing.id));
-    } else {
-      await db.insert(notifications).values({
-        userId: auth.user.id,
-        alertId: a.id,
-        title: a.title,
-        body: a.message,
-        entityType: a.entityType,
-        entityId: a.entityId,
-        isRead: true,
+  if (targetAlerts.length > 0) {
+    await db
+      .insert(notifications)
+      .values(
+        targetAlerts.map((a) => ({
+          userId: auth.user.id,
+          alertId: a.id,
+          title: a.title,
+          body: a.message,
+          entityType: a.entityType,
+          entityId: a.entityId,
+          isRead: true,
+        }))
+      )
+      .onConflictDoUpdate({
+        target: [notifications.userId, notifications.alertId],
+        targetWhere: sql`${notifications.alertId} IS NOT NULL`,
+        set: { isRead: true },
       });
-    }
   }
 
   return NextResponse.json({ ok: true, markedCount: targetAlerts.length });
 }
+
+export const POST = withApi(handlePOST);

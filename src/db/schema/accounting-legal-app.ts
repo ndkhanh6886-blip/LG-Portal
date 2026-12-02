@@ -48,6 +48,12 @@ export const invoices = pgTable(
   },
   (t) => [
     uniqueIndex("invoices_code_uq").on(t.code),
+    uniqueIndex("invoices_ar_number_uq")
+      .on(sql`UPPER(TRIM(${t.invoiceNumber}))`)
+      .where(sql`${t.direction} = 'AR_CUSTOMER' AND ${t.invoiceNumber} IS NOT NULL`),
+    uniqueIndex("invoices_ap_po_number_uq")
+      .on(t.purchaseOrderId, sql`UPPER(TRIM(${t.invoiceNumber}))`)
+      .where(sql`${t.direction} = 'AP_SUPPLIER' AND ${t.invoiceNumber} IS NOT NULL`),
     index("invoices_pg_idx").on(t.deliverySlipId),
     index("invoices_po_idx").on(t.purchaseOrderId),
   ]
@@ -87,6 +93,7 @@ export const debtLedgers = pgTable(
     index("debt_ledgers_partner_idx").on(t.partnerId, t.paymentStatus, t.overdueStatus),
     check("debt_total_non_neg_chk", sql`${t.totalObligation} >= 0`),
     check("debt_paid_non_neg_chk", sql`${t.paidAmount} >= 0`),
+    check("debt_paid_lte_total_chk", sql`${t.paidAmount} <= ${t.totalObligation}`),
   ]
 );
 
@@ -109,6 +116,7 @@ export const payments = pgTable(
     confirmedBy: uuid("confirmed_by").references(() => users.id, { onDelete: "restrict" }),
     confirmedAt: timestamp("confirmed_at", { withTimezone: true }),
     notes: text("notes"),
+    statusReason: text("status_reason"),
     version: integer("version").notNull().default(1),
     createdBy: uuid("created_by")
       .notNull()
@@ -120,6 +128,7 @@ export const payments = pgTable(
     uniqueIndex("payments_code_uq").on(t.code),
     index("payments_debt_idx").on(t.debtLedgerId, t.status),
     check("payment_amount_pos_chk", sql`${t.amount} > 0`),
+    check("payments_status_chk", sql`${t.status} IN ('RECORDED', 'CONFIRMED', 'REJECTED')`),
   ]
 );
 
@@ -318,5 +327,10 @@ export const notifications = pgTable(
     isRead: boolean("is_read").notNull().default(false),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("notifications_user_unread_idx").on(t.userId, t.isRead, t.createdAt)]
+  (t) => [
+    index("notifications_user_unread_idx").on(t.userId, t.isRead, t.createdAt),
+    uniqueIndex("notifications_user_alert_uq")
+      .on(t.userId, t.alertId)
+      .where(sql`${t.alertId} IS NOT NULL`),
+  ]
 );

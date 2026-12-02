@@ -48,6 +48,7 @@ export const quotations = pgTable(
   },
   (t) => [
     uniqueIndex("quotations_code_uq").on(t.code),
+    check("quotations_status_chk", sql`${t.status} IN ('DRAFT', 'SENT', 'ACCEPTED', 'REJECTED', 'EXPIRED', 'CANCELED')`),
     index("quotations_partner_idx").on(t.partnerId, t.createdAt),
   ]
 );
@@ -71,6 +72,7 @@ export const quotationItems = pgTable(
   },
   (t) => [
     check("qt_item_qty_pos_chk", sql`${t.quantity} > 0`),
+    index("quotation_items_qt_idx").on(t.quotationId),
     check("qt_item_price_non_neg_chk", sql`${t.unitPrice} >= 0`),
   ]
 );
@@ -96,6 +98,8 @@ export const salesOrders = pgTable(
     /** UNDELIVERED | PARTIAL | DELIVERED | CANCELED */
     fulfillmentStatus: varchar("fulfillment_status", { length: 24 }).notNull().default("UNDELIVERED"),
     isLocked: boolean("is_locked").notNull().default(false),
+    /** Reason of the last reject / cancel decision (never overwrites the commercial notes). */
+    statusReason: text("status_reason"),
     taxInclusive: boolean("tax_inclusive").notNull().default(false),
     subtotal: numeric("subtotal", { precision: 18, scale: 2 }).notNull().default("0"),
     vatRate: numeric("vat_rate", { precision: 5, scale: 2 }).notNull().default("10"),
@@ -116,6 +120,11 @@ export const salesOrders = pgTable(
     uniqueIndex("sales_orders_code_uq").on(t.code),
     index("sales_orders_partner_idx").on(t.partnerId, t.createdAt),
     index("sales_orders_type_status_idx").on(t.orderType, t.fulfillmentStatus),
+    uniqueIndex("sales_orders_active_quotation_uq")
+      .on(t.quotationId)
+      .where(sql`${t.quotationId} IS NOT NULL AND ${t.fulfillmentStatus} <> 'CANCELED'`),
+    check("sales_orders_approval_status_chk", sql`${t.approvalStatus} IN ('NOT_REQUIRED', 'PENDING', 'APPROVED', 'REJECTED')`),
+    check("sales_orders_fulfillment_status_chk", sql`${t.fulfillmentStatus} IN ('UNDELIVERED', 'PARTIAL', 'DELIVERED', 'CANCELED')`),
   ]
 );
 
@@ -141,6 +150,8 @@ export const salesOrderItems = pgTable(
     check("so_item_qty_pos_chk", sql`${t.quantity} > 0`),
     check("so_item_deliv_non_neg_chk", sql`${t.deliveredQty} >= 0`),
     check("so_item_price_non_neg_chk", sql`${t.unitPrice} >= 0`),
+    check("so_item_deliv_lte_qty_chk", sql`${t.deliveredQty} <= ${t.quantity}`),
+    index("sales_order_items_so_idx").on(t.salesOrderId),
   ]
 );
 
@@ -221,6 +232,7 @@ export const purchaseRequests = pgTable(
     approvedAt: timestamp("approved_at", { withTimezone: true }),
     dueDate: date("due_date"),
     notes: text("notes"),
+    statusReason: text("status_reason"),
     version: integer("version").notNull().default(1),
     createdBy: uuid("created_by")
       .notNull()
@@ -231,6 +243,7 @@ export const purchaseRequests = pgTable(
   },
   (t) => [
     uniqueIndex("purchase_requests_code_uq").on(t.code),
+    check("purchase_requests_status_chk", sql`${t.status} IN ('DRAFT', 'SUBMITTED', 'APPROVED', 'REJECTED', 'CANCELED', 'PARTIAL_ISSUED', 'COMPLETED')`),
     index("purchase_requests_dept_status_idx").on(t.departmentId, t.status),
   ]
 );
@@ -254,6 +267,8 @@ export const purchaseRequestItems = pgTable(
     check("pr_item_req_pos_chk", sql`${t.requestedQty} > 0`),
     check("pr_item_issued_non_neg_chk", sql`${t.issuedQty} >= 0`),
     check("pr_item_ordered_non_neg_chk", sql`${t.orderedQty} >= 0`),
+    check("pr_item_issued_lte_req_chk", sql`${t.issuedQty} <= ${t.requestedQty}`),
+    index("purchase_request_items_pr_idx").on(t.purchaseRequestId),
   ]
 );
 
@@ -280,6 +295,7 @@ export const purchaseOrders = pgTable(
     paymentTermDays: integer("payment_term_days").notNull().default(30),
     duplicatedFromId: uuid("duplicated_from_id"),
     notes: text("notes"),
+    statusReason: text("status_reason"),
     version: integer("version").notNull().default(1),
     createdBy: uuid("created_by")
       .notNull()
@@ -290,6 +306,7 @@ export const purchaseOrders = pgTable(
   },
   (t) => [
     uniqueIndex("purchase_orders_code_uq").on(t.code),
+    check("purchase_orders_status_chk", sql`${t.status} IN ('DRAFT', 'APPROVED', 'ORDERED', 'PARTIAL_RECEIVED', 'COMPLETED', 'CANCELED')`),
     index("purchase_orders_supplier_idx").on(t.supplierId, t.createdAt),
   ]
 );
@@ -317,6 +334,9 @@ export const purchaseOrderItems = pgTable(
     check("po_item_qty_pos_chk", sql`${t.quantity} > 0`),
     check("po_item_recv_non_neg_chk", sql`${t.receivedQty} >= 0`),
     check("po_item_price_non_neg_chk", sql`${t.unitPrice} >= 0`),
+    check("po_item_recv_lte_qty_chk", sql`${t.receivedQty} <= ${t.quantity}`),
+    index("purchase_order_items_po_idx").on(t.purchaseOrderId),
+    index("purchase_order_items_pr_item_idx").on(t.purchaseRequestItemId),
   ]
 );
 
@@ -352,6 +372,9 @@ export const goodsReceipts = pgTable(
   },
   (t) => [
     uniqueIndex("goods_receipts_code_uq").on(t.code),
+    index("goods_receipts_source_idx").on(t.sourceRefType, t.sourceRefId),
+    index("goods_receipts_po_idx").on(t.purchaseOrderId),
+    check("goods_receipts_status_chk", sql`${t.status} IN ('DRAFT', 'PENDING_CONFIRM', 'CONFIRMED', 'CANCELED')`),
     index("goods_receipts_type_status_idx").on(t.receiptType, t.status),
   ]
 );
@@ -377,6 +400,7 @@ export const goodsReceiptItems = pgTable(
   (t) => [
     check("pn_item_qty_pos_chk", sql`${t.quantity} > 0`),
     check("pn_item_cost_non_neg_chk", sql`${t.unitCost} >= 0`),
+    index("goods_receipt_items_pn_idx").on(t.goodsReceiptId),
   ]
 );
 
@@ -407,6 +431,9 @@ export const deliverySlips = pgTable(
     receivedBy: uuid("received_by").references(() => users.id, { onDelete: "restrict" }),
     receivedAt: timestamp("received_at", { withTimezone: true }),
     notes: text("notes"),
+    canceledBy: uuid("canceled_by").references(() => users.id, { onDelete: "restrict" }),
+    canceledAt: timestamp("canceled_at", { withTimezone: true }),
+    statusReason: text("status_reason"),
     version: integer("version").notNull().default(1),
     createdBy: uuid("created_by")
       .notNull()
@@ -417,6 +444,9 @@ export const deliverySlips = pgTable(
   },
   (t) => [
     uniqueIndex("delivery_slips_code_uq").on(t.code),
+    index("delivery_slips_so_idx").on(t.salesOrderId),
+    index("delivery_slips_pr_idx").on(t.purchaseRequestId),
+    check("delivery_slips_status_chk", sql`${t.status} IN ('PREPARING', 'ISSUED', 'RECEIVED', 'DELIVERED', 'CANCELED')`),
     index("delivery_slips_type_status_idx").on(t.slipType, t.status),
   ]
 );
@@ -438,7 +468,10 @@ export const deliverySlipItems = pgTable(
     lineTotal: numeric("line_total", { precision: 18, scale: 2 }).notNull().default("0"),
     notes: text("notes"),
   },
-  (t) => [check("pg_item_qty_pos_chk", sql`${t.quantity} > 0`)]
+  (t) => [
+    check("pg_item_qty_pos_chk", sql`${t.quantity} > 0`),
+    index("delivery_slip_items_pg_idx").on(t.deliverySlipId),
+  ]
 );
 
 export const deptReturnRequests = pgTable(
@@ -480,5 +513,8 @@ export const deptReturnRequestItems = pgTable(
     quantity: numeric("quantity", { precision: 18, scale: 4 }).notNull(),
     notes: text("notes"),
   },
-  (t) => [check("dept_ret_qty_pos_chk", sql`${t.quantity} > 0`)]
+  (t) => [
+    check("dept_ret_qty_pos_chk", sql`${t.quantity} > 0`),
+    index("dept_return_request_items_req_idx").on(t.returnRequestId),
+  ]
 );

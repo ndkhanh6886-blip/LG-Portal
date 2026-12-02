@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import { firstHttpError, safeJson } from "@/lib/client/api";
 import {
   Plus,
   RefreshCw,
@@ -125,19 +126,21 @@ export function ApplicationModule() {
     setError(null);
     try {
       const [cRes, pRes, rRes, tRes, fRes] = await Promise.all([
-        fetch("/api/catalog/partners?partnerType=CUSTOMER&pageSize=100"),
-        fetch("/api/catalog/products?pageSize=100"),
+        fetch("/api/catalog/partners?partnerType=CUSTOMER&lookup=1"),
+        fetch("/api/catalog/products?lookup=1"),
         fetch("/api/rd/projects"),
         fetch("/api/app/tickets"),
         fetch("/api/app/feasibility"),
       ]);
+      const httpWarning = firstHttpError(cRes, pRes, rRes, tRes, fRes);
       const [cData, pData, rData, tData, fData] = await Promise.all([
-        cRes.json(),
-        pRes.json(),
-        rRes.ok ? rRes.json() : { items: [] },
-        tRes.json(),
-        fRes.json(),
+        safeJson(cRes),
+        safeJson(pRes),
+        safeJson(rRes),
+        safeJson(tRes),
+        safeJson(fRes),
       ]);
+      if (httpWarning) setError(httpWarning);
       setCustomers(cData.items ?? []);
       setProducts(pData.items ?? []);
       setRdProjects(rData.items ?? []);

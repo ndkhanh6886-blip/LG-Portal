@@ -6,6 +6,7 @@ import { partners, productBomItems, productBoms, products } from "@/db/schema";
 import { requireAuth } from "@/lib/auth/rbac";
 import { validateNoBomCycle } from "@/lib/mrp/mrp.service";
 import { writeAuditLog } from "@/lib/audit";
+import { withApi } from "@/lib/http";
 
 const bomSchema = z.object({
   productId: z.string().uuid(),
@@ -26,7 +27,7 @@ const bomSchema = z.object({
     .min(1, "BOM cần ít nhất 1 linh kiện / bộ phận."),
 });
 
-export async function GET() {
+async function handleGET() {
   const auth = await requireAuth("assembly.lsx.read");
   if ("errorResponse" in auth) return auth.errorResponse;
 
@@ -82,7 +83,7 @@ export async function GET() {
   });
 }
 
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   const auth = await requireAuth("assembly.lsx.write");
   if ("errorResponse" in auth) return auth.errorResponse;
 
@@ -170,3 +171,6 @@ export async function POST(req: NextRequest) {
 
   return NextResponse.json({ item: saved }, { status: 201 });
 }
+
+export const GET = withApi(handleGET);
+export const POST = withApi(handlePOST);

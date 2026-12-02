@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { RD_10_STEPS } from "@/app/api/rd/projects/route";
+import { RD_10_STEPS } from "@/lib/rd/project-steps";
 
 describe("Phase 8 — ISO 13485 Stage-Gate DHF Requirements & Design Transfer Rules", () => {
   it("requires mandatory DHF file attachments on documentary stages 3, 5, 6, 8, 9", () => {

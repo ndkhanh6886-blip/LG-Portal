@@ -5,15 +5,16 @@ import { fileAttachments } from "@/db/schema";
 import { canAccessFileAttachment, requireAuth } from "@/lib/auth/rbac";
 import { readPrivateFile } from "@/lib/file-security";
 import { writeAuditLog } from "@/lib/audit";
+import { DomainError, assertUuidParam, getClientIp, logEvent, withApi } from "@/lib/http";
 
-export async function GET(
+async function handleGET(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
   const auth = await requireAuth();
   if ("errorResponse" in auth) return auth.errorResponse;
 
-  const { id } = await context.params;
+  const id = assertUuidParam((await context.params).id, "tệp");
   const [file] = await db
     .select()
     .from(fileAttachments)
@@ -24,7 +25,7 @@ export async function GET(
     return NextResponse.json({ error: "Không tìm thấy tệp." }, { status: 404 });
   }
 
-  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? null;
+  const ip = getClientIp(req);
   if (!canAccessFileAttachment(auth.user, file)) {
     await writeAuditLog(db, {
       actorId: auth.user.id,
@@ -40,7 +41,21 @@ export async function GET(
     );
   }
 
-  const bytes = await readPrivateFile(file.storageKey);
+  let bytes: Buffer;
+  try {
+    bytes = await readPrivateFile(file.storageKey);
+  } catch (err) {
+    logEvent("error", "files.missing_on_disk", {
+      fileId: file.id,
+      storageKey: file.storageKey,
+      message: (err as Error).message,
+    });
+    throw new DomainError(
+      "Tệp đã bị mất trên kho lưu trữ. Vui lòng báo quản trị viên khôi phục từ bản sao lưu.",
+      "FILE_MISSING",
+      410
+    );
+  }
   await writeAuditLog(db, {
     actorId: auth.user.id,
     action: "FILE_DOWNLOAD",
@@ -59,3 +74,5 @@ export async function GET(
     },
   });
 }
+
+export const GET = withApi(handleGET);

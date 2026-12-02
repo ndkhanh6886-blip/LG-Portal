@@ -5,6 +5,7 @@ import { db } from "@/db";
 import { appFeasibilityReviews, fileAttachments, rdProjects } from "@/db/schema";
 import { requireAuth } from "@/lib/auth/rbac";
 import { writeAuditLog } from "@/lib/audit";
+import { withApi } from "@/lib/http";
 
 const createFeasibilitySchema = z.object({
   rdProjectId: z.string().uuid(),
@@ -16,7 +17,7 @@ const createFeasibilitySchema = z.object({
   targetPriceVnd: z.coerce.number().min(0).optional().nullable(),
 });
 
-export async function GET() {
+async function handleGET() {
   const auth = await requireAuth("app.ticket.read");
   if ("errorResponse" in auth) return auth.errorResponse;
 
@@ -70,7 +71,7 @@ export async function GET() {
   });
 }
 
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   const auth = await requireAuth("app.feasibility.write");
   if ("errorResponse" in auth) return auth.errorResponse;
 
@@ -115,3 +116,6 @@ export async function POST(req: NextRequest) {
 
   return NextResponse.json({ item: created }, { status: 201 });
 }
+
+export const GET = withApi(handleGET);
+export const POST = withApi(handlePOST);

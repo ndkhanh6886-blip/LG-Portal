@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth/session";
+import { withApi } from "@/lib/http";
 
-export async function GET() {
+async function handleGET() {
   const user = await getCurrentUser();
   if (!user) {
     return NextResponse.json({ user: null }, { status: 401 });
@@ -15,6 +16,9 @@ export async function GET() {
       roles: user.roles,
       permissions: Array.from(user.permissions),
       isAdmin: user.isAdmin,
+      mustChangePassword: user.mustChangePassword,
     },
   });
 }
+
+export const GET = withApi(handleGET);

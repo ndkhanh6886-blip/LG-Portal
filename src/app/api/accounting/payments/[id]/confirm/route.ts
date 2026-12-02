@@ -6,77 +6,93 @@ import { debtLedgers, payments } from "@/db/schema";
 import { requireAuth } from "@/lib/auth/rbac";
 import { computeDebtState } from "@/lib/accounting/debt-calc";
 import { writeAuditLog } from "@/lib/audit";
+import { DomainError, assertUuidParam, parseOrThrow, readJson, withApi } from "@/lib/http";
 
 const confirmPaySchema = z.object({
   version: z.number().int().min(1),
   decision: z.enum(["CONFIRM", "REJECT"]).default("CONFIRM"),
-  rejectionReason: z.string().trim().optional().nullable(),
+  rejectionReason: z.string().trim().max(2000).optional().nullable(),
 });
 
-export async function POST(
-  req: NextRequest,
-  context: { params: Promise<{ id: string }> }
-) {
+/**
+ * Confirms (or rejects) a RECORDED payment. The debt ledger row is locked FOR UPDATE and checked
+ * against its version, so two concurrent confirmations can never double-count or overpay.
+ */
+async function handlePOST(req: NextRequest, context: { params: Promise<{ id: string }> }) {
   const auth = await requireAuth("accounting.payment.write");
   if ("errorResponse" in auth) return auth.errorResponse;
 
-  const { id } = await context.params;
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "Thiếu version xác nhận." }, { status: 400 });
-  }
+  const id = assertUuidParam((await context.params).id, "chứng từ thanh toán");
+  const data = parseOrThrow(confirmPaySchema, await readJson(req), "Dữ liệu xác nhận không hợp lệ.");
 
-  const parsed = confirmPaySchema.safeParse(body);
-  if (!parsed.success) {
-    return NextResponse.json({ error: "Dữ liệu xác nhận không hợp lệ." }, { status: 400 });
-  }
-
-  if (parsed.data.decision === "REJECT") {
-    if (!parsed.data.rejectionReason || parsed.data.rejectionReason.length < 5) {
-      return NextResponse.json(
-        { error: "Bắt buộc nhập lý do từ chối chứng từ thanh toán (tối thiểu 5 ký tự)." },
-        { status: 400 }
-      );
-    }
-    const [rejected] = await db
-      .update(payments)
-      .set({
-        status: "REJECTED",
-        notes: parsed.data.rejectionReason,
-        updatedAt: new Date(),
-        version: sql`${payments.version} + 1`,
-      })
-      .where(and(eq(payments.id, id), eq(payments.version, parsed.data.version), eq(payments.status, "RECORDED")))
-      .returning();
-
-    if (!rejected) {
-      return NextResponse.json(
-        { error: "Chứng từ thanh toán không thể từ chối hoặc đã bị thay đổi (409 Conflict)." },
-        { status: 409 }
-      );
-    }
-
-    await writeAuditLog(db, {
-      actorId: auth.user.id,
-      action: "PAYMENT_REJECT",
-      entityType: "PAYMENT",
-      entityId: id,
-      afterJson: { code: rejected.code, reason: parsed.data.rejectionReason },
-    });
-
-    return NextResponse.json({ payment: rejected });
+  if (data.decision === "REJECT" && (!data.rejectionReason || data.rejectionReason.length < 5)) {
+    throw new DomainError(
+      "Bắt buộc nhập lý do từ chối chứng từ thanh toán (tối thiểu 5 ký tự).",
+      "REASON_REQUIRED",
+      400
+    );
   }
 
   const result = await db.transaction(async (tx) => {
+    const [payHead] = await tx
+      .select({ debtLedgerId: payments.debtLedgerId })
+      .from(payments)
+      .where(eq(payments.id, id))
+      .limit(1);
+    if (!payHead) throw new DomainError("Không tìm thấy chứng từ thanh toán.", "NOT_FOUND", 404);
+
+    // Lock order: debt ledger first, then the payment (same order as payment recording).
+    await tx.execute(sql`SELECT id FROM debt_ledgers WHERE id = ${payHead.debtLedgerId} FOR UPDATE`);
+    await tx.execute(sql`SELECT id FROM payments WHERE id = ${id} FOR UPDATE`);
     const [pay] = await tx.select().from(payments).where(eq(payments.id, id)).limit(1);
-    if (!pay) return { error: "Không tìm thấy chứng từ thanh toán.", status: 404 as const };
+    if (!pay) throw new DomainError("Không tìm thấy chứng từ thanh toán.", "NOT_FOUND", 404);
     if (pay.status === "CONFIRMED") {
-      return { error: "Chứng từ thanh toán đã được xác nhận trước đó.", status: 409 as const };
+      throw new DomainError("Chứng từ thanh toán đã được xác nhận trước đó.", "ALREADY_CONFIRMED", 409);
     }
     if (pay.status === "REJECTED") {
-      return { error: "Chứng từ thanh toán đã bị từ chối.", status: 409 as const };
+      throw new DomainError("Chứng từ thanh toán đã bị từ chối.", "ALREADY_REJECTED", 409);
+    }
+    if (pay.version !== data.version) {
+      throw new DomainError("Chứng từ thanh toán vừa bị thay đổi (409 Conflict).", "VERSION_CONFLICT", 409);
+    }
+
+    if (data.decision === "REJECT") {
+      const [rejected] = await tx
+        .update(payments)
+        .set({
+          status: "REJECTED",
+          statusReason: data.rejectionReason,
+          updatedAt: new Date(),
+          version: sql`${payments.version} + 1`,
+        })
+        .where(and(eq(payments.id, id), eq(payments.version, data.version)))
+        .returning();
+      if (!rejected) throw new DomainError("Chứng từ thanh toán vừa bị thay đổi (409 Conflict).", "VERSION_CONFLICT", 409);
+      await writeAuditLog(tx, {
+        actorId: auth.user.id,
+        action: "PAYMENT_REJECT",
+        entityType: "PAYMENT",
+        entityId: id,
+        reason: data.rejectionReason ?? undefined,
+        afterJson: { code: rejected.code },
+      });
+      return { payment: rejected };
+    }
+
+    const [debt] = await tx.select().from(debtLedgers).where(eq(debtLedgers.id, pay.debtLedgerId)).limit(1);
+    if (!debt) throw new DomainError("Không tìm thấy sổ công nợ liên kết.", "NOT_FOUND", 404);
+    if (debt.isFinanciallyClosed) {
+      throw new DomainError("Sổ công nợ đã tất toán, không thể xác nhận thêm.", "DEBT_CLOSED", 409);
+    }
+
+    const total = Number(debt.totalObligation);
+    const newPaid = Number((Number(debt.paidAmount) + Number(pay.amount)).toFixed(2));
+    if (newPaid > total + 0.005) {
+      throw new DomainError(
+        `Xác nhận chứng từ ${pay.code} sẽ vượt nghĩa vụ công nợ (${total.toLocaleString("vi-VN")} đ). Hãy từ chối chứng từ này.`,
+        "OVERPAYMENT_EXCEEDS_BALANCE",
+        409
+      );
     }
 
     const [updatedPay] = await tx
@@ -88,32 +104,11 @@ export async function POST(
         updatedAt: new Date(),
         version: sql`${payments.version} + 1`,
       })
-      .where(and(eq(payments.id, id), eq(payments.version, parsed.data.version)))
+      .where(and(eq(payments.id, id), eq(payments.version, data.version)))
       .returning();
+    if (!updatedPay) throw new DomainError("Chứng từ thanh toán vừa bị thay đổi (409 Conflict).", "VERSION_CONFLICT", 409);
 
-    if (!updatedPay) {
-      return { error: "Chứng từ thanh toán vừa bị thay đổi (409 Conflict).", status: 409 as const };
-    }
-
-    const [debt] = await tx
-      .select()
-      .from(debtLedgers)
-      .where(eq(debtLedgers.id, pay.debtLedgerId))
-      .limit(1);
-    if (!debt) return { error: "Không tìm thấy sổ công nợ liên kết.", status: 404 as const };
-
-    const newPaid = Number((Number(debt.paidAmount) + Number(pay.amount)).toFixed(2));
-    const total = Number(debt.totalObligation);
-    if (pay.paymentKind !== "ADVANCE" && newPaid > total + 0.01) {
-      throw new Error("OVERPAYMENT_EXCEEDS_BALANCE");
-    }
-
-    const calc = computeDebtState({
-      totalObligation: total,
-      paidAmount: newPaid,
-      dueDate: debt.dueDate,
-    });
-
+    const calc = computeDebtState({ totalObligation: total, paidAmount: newPaid, dueDate: debt.dueDate });
     const isClosed = calc.remainingAmount === 0;
     const [updatedDebt] = await tx
       .update(debtLedgers)
@@ -127,8 +122,9 @@ export async function POST(
         updatedAt: new Date(),
         version: sql`${debtLedgers.version} + 1`,
       })
-      .where(eq(debtLedgers.id, debt.id))
+      .where(and(eq(debtLedgers.id, debt.id), eq(debtLedgers.version, debt.version)))
       .returning();
+    if (!updatedDebt) throw new DomainError("Sổ công nợ vừa bị thay đổi (409 Conflict).", "VERSION_CONFLICT", 409);
 
     await writeAuditLog(tx, {
       actorId: auth.user.id,
@@ -137,6 +133,7 @@ export async function POST(
       entityId: pay.id,
       afterJson: {
         paymentCode: pay.code,
+        recordedBy: pay.createdBy,
         paidAmount: newPaid,
         paymentStatus: calc.paymentStatus,
         overdueStatus: calc.overdueStatus,
@@ -146,8 +143,7 @@ export async function POST(
     return { payment: updatedPay, debt: updatedDebt };
   });
 
-  if ("error" in result) {
-    return NextResponse.json({ error: result.error }, { status: result.status });
-  }
   return NextResponse.json(result);
 }
+
+export const POST = withApi(handlePOST);

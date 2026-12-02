@@ -5,11 +5,11 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: locgiang
-      POSTGRES_PASSWORD: locgiang_dev_password_change_me
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-locgiang_dev_password_change_me}
       POSTGRES_DB: locgiang_erp
       TZ: Asia/Ho_Chi_Minh
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - locgiang_pgdata:/var/lib/postgresql/data
     healthcheck:

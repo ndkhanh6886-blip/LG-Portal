@@ -5,6 +5,7 @@ import { db } from "@/db";
 import { products, qcProtocolParameters, qcTestProtocols } from "@/db/schema";
 import { requireAuth } from "@/lib/auth/rbac";
 import { writeAuditLog } from "@/lib/audit";
+import { withApi } from "@/lib/http";
 
 const paramSchema = z.object({
   stageGroup: z.enum(["HARDWARE", "SOFTWARE", "PERFORMANCE"]),
@@ -26,7 +27,7 @@ const upsertProtocolSchema = z.object({
   parameters: z.array(paramSchema).min(1, "Tiêu chuẩn kiểm định cần ít nhất 1 chỉ tiêu đo."),
 });
 
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
   const auth = await requireAuth("qc.inspection.read");
   if ("errorResponse" in auth) return auth.errorResponse;
 
@@ -76,7 +77,7 @@ export async function GET(req: NextRequest) {
   });
 }
 
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   const auth = await requireAuth("qc.inspection.write");
   if ("errorResponse" in auth) return auth.errorResponse;
 
@@ -158,3 +159,6 @@ export async function POST(req: NextRequest) {
 
   return NextResponse.json({ item: saved }, { status: 201 });
 }
+
+export const GET = withApi(handleGET);
+export const POST = withApi(handlePOST);

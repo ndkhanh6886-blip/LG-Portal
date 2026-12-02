@@ -46,6 +46,10 @@ export const products = pgTable(
   },
   (t) => [
     uniqueIndex("products_sku_norm_uq").on(sql`UPPER(TRIM(${t.sku}))`),
+    index("products_search_trgm_idx").using(
+      "gin",
+      sql`(${t.sku} || ' ' || ${t.name} || ' ' || ${t.nameUnaccent}) gin_trgm_ops`
+    ),
     index("products_group_idx").on(t.itemGroup),
     check("products_min_stock_non_neg_chk", sql`${t.minStockQty} >= 0`),
     check("products_price_non_neg_chk", sql`${t.defaultPrice} >= 0`),
@@ -79,6 +83,10 @@ export const partners = pgTable(
   },
   (t) => [
     uniqueIndex("partners_code_norm_uq").on(sql`UPPER(TRIM(${t.code}))`),
+    index("partners_search_trgm_idx").using(
+      "gin",
+      sql`(${t.code} || ' ' || ${t.name} || ' ' || ${t.nameUnaccent} || ' ' || COALESCE(${t.taxCode}, '')) gin_trgm_ops`
+    ),
     index("partners_type_idx").on(t.partnerType),
   ]
 );

@@ -28,6 +28,7 @@ function makeUser(overrides: Partial<AuthenticatedUser>): AuthenticatedUser {
     departmentIds: new Set<string>(),
     departmentCodes: new Set<string>(),
     isAdmin: false,
+    mustChangePassword: false,
     ...overrides,
   };
 }

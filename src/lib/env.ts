@@ -16,16 +16,30 @@ const envSchema = z.object({
     .default("dev-only-insecure-session-secret-change-in-production-64chars"),
   UPLOAD_STORAGE_DIR: z.string().default("./storage/private_uploads"),
   MAX_UPLOAD_SIZE_MB: z.coerce.number().int().min(1).max(100).default(25),
+  /** Minutes between automatic alert sweeps (0 disables the in-process scheduler). */
+  ALERT_SWEEP_INTERVAL_MIN: z.coerce.number().int().min(0).max(1440).default(15),
 });
+
+/** Placeholder / known-dev values that must never reach production. */
+const FORBIDDEN_SECRET_PATTERNS = [/REPLACE_WITH/i, /CHANGE_ME/i, /dev-only/i, /insecure/i, /^(.)\1+$/];
 
 function loadEnv() {
   if (isProd) {
     if (!process.env.DATABASE_URL) {
       throw new Error("FATAL: DATABASE_URL must be explicitly set in production.");
     }
-    if (!process.env.SESSION_SECRET || process.env.SESSION_SECRET.length < 32) {
+    if (/CHANGE_ME|locgiang_dev_password/i.test(process.env.DATABASE_URL)) {
+      throw new Error("FATAL: DATABASE_URL still uses the example/dev password in production.");
+    }
+    const secret = process.env.SESSION_SECRET ?? "";
+    if (secret.length < 32) {
       throw new Error(
         "FATAL: SESSION_SECRET must be explicitly set (>= 32 chars) in production."
+      );
+    }
+    if (FORBIDDEN_SECRET_PATTERNS.some((re) => re.test(secret))) {
+      throw new Error(
+        "FATAL: SESSION_SECRET is a placeholder/dev value. Generate one with: openssl rand -hex 32"
       );
     }
   }

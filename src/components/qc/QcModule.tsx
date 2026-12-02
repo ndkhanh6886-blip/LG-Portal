@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import { firstHttpError, safeJson } from "@/lib/client/api";
 import { RefreshCw, CheckCircle2, AlertTriangle, ShieldCheck, Printer, Award, Tag } from "lucide-react";
 
 interface LsxOption {
@@ -159,15 +160,17 @@ export function QcModule() {
         fetch("/api/qc/certificates"),
         fetch("/api/qc/protocols"),
       ]);
+      const httpWarning = firstHttpError(lsxRes, qcRes, rmaRes, soRes, locRes, certRes, protoRes);
       const [lsxData, qcData, rmaData, soData, locData, certData, protoData] = await Promise.all([
-        lsxRes.json(),
-        qcRes.json(),
-        rmaRes.json(),
-        soRes.json(),
-        locRes.json(),
-        certRes.json(),
-        protoRes.json(),
+        safeJson(lsxRes),
+        safeJson(qcRes),
+        safeJson(rmaRes),
+        safeJson(soRes),
+        safeJson(locRes),
+        safeJson(certRes),
+        safeJson(protoRes),
       ]);
+      if (httpWarning) setError(httpWarning);
       const eligibleLsx = ((lsxData.items ?? []) as LsxOption[]).filter((x) =>
         ["ASSEMBLED", "IN_QC", "PARTIAL_STOCKED"].includes(x.stageStatus)
       );

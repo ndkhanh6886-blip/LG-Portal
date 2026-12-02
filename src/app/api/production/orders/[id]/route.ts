@@ -3,8 +3,10 @@ import { z } from "zod";
 import { and, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { productionOrders, productionOrderStageLogs } from "@/db/schema";
-import { hasPermission, requireAuth } from "@/lib/auth/rbac";
+import { assertAnyPermission, requireAuth } from "@/lib/auth/rbac";
 import { writeAuditLog } from "@/lib/audit";
+import { DomainError, assertUuidParam, parseOrThrow, readJson, withApi } from "@/lib/http";
+import { LSX_ACTIVE_STAGES, LSX_MACHINE, resolveTransition } from "@/lib/workflow";
 
 const patchLsxSchema = z.object({
   version: z.number().int().min(1),
@@ -19,166 +21,127 @@ const patchLsxSchema = z.object({
     "cancel",
   ]),
   stageCode: z.enum(["MECHANICAL", "ELECTRICAL", "ASSEMBLED", "IN_QC"]).optional(),
-  technicianName: z.string().trim().optional().nullable(),
-  componentLotTrace: z.string().trim().optional().nullable(),
-  checklistNotes: z.string().trim().optional().nullable(),
-  reworkReason: z.string().trim().optional().nullable(),
-  serialNumbers: z.array(z.string().trim().min(1)).optional(),
+  technicianName: z.string().trim().max(200).optional().nullable(),
+  componentLotTrace: z.string().trim().max(4000).optional().nullable(),
+  checklistNotes: z.string().trim().max(4000).optional().nullable(),
+  reworkReason: z.string().trim().max(2000).optional().nullable(),
+  serialNumbers: z.array(z.string().trim().min(1).max(80)).max(10000).optional(),
+  /** Deprecated: DHR rules are always enforced server-side; kept so older clients still parse. */
   enforceDhr: z.boolean().optional(),
-  notes: z.string().optional().nullable(),
+  notes: z.string().max(4000).optional().nullable(),
 });
 
-const ACTION_TO_STAGE: Record<string, string> = {
-  approve: "APPROVED",
-  start_mechanical: "MECHANICAL",
-  start_electrical: "ELECTRICAL",
-  mark_assembled: "ASSEMBLED",
-  handover_qc: "IN_QC",
-  cancel: "CANCELED",
-};
+type MachineAction = keyof typeof LSX_MACHINE;
 
+/** Rework sends the LSX back exactly one stage. */
 const PREV_STAGE: Record<string, string> = {
   ELECTRICAL: "MECHANICAL",
   ASSEMBLED: "ELECTRICAL",
   IN_QC: "ASSEMBLED",
 };
 
-export async function PATCH(
-  req: NextRequest,
-  context: { params: Promise<{ id: string }> }
-) {
+function normaliseSerials(list: string[]): string[] {
+  const out = list.map((s) => s.trim().toUpperCase()).filter(Boolean);
+  const seen = new Set<string>();
+  for (const s of out) {
+    if (seen.has(s)) {
+      throw new DomainError(`Số Serial bị trùng trong danh sách: ${s}.`, "DUPLICATE_SERIAL", 400);
+    }
+    seen.add(s);
+  }
+  return out;
+}
+
+async function handlePATCH(req: NextRequest, context: { params: Promise<{ id: string }> }) {
   const auth = await requireAuth("assembly.lsx.read");
   if ("errorResponse" in auth) return auth.errorResponse;
 
-  const { id } = await context.params;
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "Dữ liệu JSON không hợp lệ." }, { status: 400 });
-  }
+  const id = assertUuidParam((await context.params).id, "Lệnh sản xuất");
+  const data = parseOrThrow(patchLsxSchema, await readJson(req), "Yêu cầu không hợp lệ.");
+  const { action, version, notes, stageCode, technicianName, componentLotTrace, checklistNotes, reworkReason } = data;
 
-  const parsed = patchLsxSchema.safeParse(body);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: parsed.error.issues[0]?.message ?? "Yêu cầu không hợp lệ." },
-      { status: 400 }
-    );
-  }
+  const updated = await db.transaction(async (tx) => {
+    const locked = await tx.execute<{ id: string }>(sql`SELECT id FROM production_orders WHERE id = ${id} FOR UPDATE`);
+    if (locked.rows.length === 0) throw new DomainError("Không tìm thấy Lệnh sản xuất.", "NOT_FOUND", 404);
+    const [existing] = await tx.select().from(productionOrders).where(eq(productionOrders.id, id)).limit(1);
+    if (!existing) throw new DomainError("Không tìm thấy Lệnh sản xuất.", "NOT_FOUND", 404);
+    if (existing.version !== version) {
+      throw new DomainError("Lệnh sản xuất vừa bị thay đổi (409 Conflict). Vui lòng tải lại.", "VERSION_CONFLICT", 409);
+    }
 
-  const {
-    action,
-    version,
-    notes,
-    stageCode,
-    technicianName,
-    componentLotTrace,
-    checklistNotes,
-    reworkReason,
-    serialNumbers,
-    enforceDhr,
-  } = parsed.data;
-
-  // Confirmed Loc Giang rule: ONLY Manager / BOD / Admin can approve or cancel Production Orders (LSX)
-  if (action === "approve" || action === "cancel") {
-    if (!hasPermission(auth.user, "assembly.lsx.approve")) {
-      return NextResponse.json(
-        {
-          error: "Quy định Lộc Giang: Chỉ Quản lý / BGĐ mới có quyền duyệt hoặc hủy Lệnh sản xuất (LSX).",
-          code: "MANAGER_APPROVAL_REQUIRED",
-        },
-        { status: 403 }
+    const serials =
+      data.serialNumbers !== undefined ? normaliseSerials(data.serialNumbers) : existing.serialNumbers;
+    if (serials.length > Number(existing.plannedQty)) {
+      throw new DomainError(
+        `Số lượng Serial (${serials.length}) vượt số lượng kế hoạch LSX (${Number(existing.plannedQty)}).`,
+        "SERIAL_EXCEEDS_PLANNED",
+        400
       );
     }
-  } else if (!hasPermission(auth.user, "assembly.lsx.write")) {
-    return NextResponse.json({ error: "Không có quyền cập nhật tiến độ Lắp ráp." }, { status: 403 });
-  }
 
-  const [existing] = await db
-    .select()
-    .from(productionOrders)
-    .where(eq(productionOrders.id, id))
-    .limit(1);
-  if (!existing) {
-    return NextResponse.json({ error: "Không tìm thấy Lệnh sản xuất." }, { status: 404 });
-  }
+    const bump = {
+      updatedBy: auth.user.id,
+      updatedAt: new Date(),
+      version: sql`${productionOrders.version} + 1`,
+    };
+    const guard = and(eq(productionOrders.id, id), eq(productionOrders.version, version));
 
-  if (action === "cancel" && (!notes || notes.trim().length < 3) && enforceDhr) {
-    return NextResponse.json(
-      { error: "Bắt buộc nhập lý do khi từ chối / hủy Lệnh sản xuất." },
-      { status: 400 }
-    );
-  }
-
-  if (action === "return_rework") {
-    if (!reworkReason || reworkReason.trim().length < 5) {
-      return NextResponse.json(
-        { error: "Bắt buộc nhập lý do lỗi lắp ráp khi trả về công đoạn trước (tối thiểu 5 ký tự)." },
-        { status: 400 }
-      );
-    }
-    const prevStage = PREV_STAGE[existing.stageStatus] ?? "MECHANICAL";
-    const updated = await db.transaction(async (tx) => {
-      const [u] = await tx
-        .update(productionOrders)
-        .set({
-          stageStatus: prevStage,
-          updatedBy: auth.user.id,
-          updatedAt: new Date(),
-          version: sql`${productionOrders.version} + 1`,
-        })
-        .where(and(eq(productionOrders.id, id), eq(productionOrders.version, version)))
-        .returning();
-      if (!u) return null;
-
+    if (action === "return_rework") {
+      await assertAnyPermission(auth.user, ["assembly.lsx.write"], "Không có quyền cập nhật tiến độ Lắp ráp.", {
+        entityType: "PRODUCTION_ORDER",
+        entityId: id,
+      });
+      if (!reworkReason || reworkReason.length < 5) {
+        throw new DomainError(
+          "Bắt buộc nhập lý do lỗi lắp ráp khi trả về công đoạn trước (tối thiểu 5 ký tự).",
+          "REASON_REQUIRED",
+          400
+        );
+      }
+      const prevStage = PREV_STAGE[existing.stageStatus];
+      if (!prevStage) {
+        throw new DomainError(
+          `Không thể trả về công đoạn trước khi LSX đang ở trạng thái ${existing.stageStatus}.`,
+          "INVALID_STATE_TRANSITION",
+          409
+        );
+      }
+      const [u] = await tx.update(productionOrders).set({ stageStatus: prevStage, ...bump }).where(guard).returning();
+      if (!u) throw new DomainError("Lệnh sản xuất vừa bị thay đổi (409 Conflict).", "VERSION_CONFLICT", 409);
       await tx
         .insert(productionOrderStageLogs)
-        .values({
-          productionOrderId: id,
-          stageCode: prevStage,
-          status: "REWORK",
-          reworkReason: reworkReason.trim(),
-        })
+        .values({ productionOrderId: id, stageCode: prevStage, status: "REWORK", reworkReason })
         .onConflictDoUpdate({
           target: [productionOrderStageLogs.productionOrderId, productionOrderStageLogs.stageCode],
-          set: { status: "REWORK", reworkReason: reworkReason.trim() },
+          set: { status: "REWORK", reworkReason },
         });
-
       await writeAuditLog(tx, {
         actorId: auth.user.id,
         action: "LSX_RETURN_REWORK",
         entityType: "PRODUCTION_ORDER",
         entityId: id,
+        reason: reworkReason,
         beforeJson: { stageStatus: existing.stageStatus },
-        afterJson: { stageStatus: prevStage, reworkReason: reworkReason.trim() },
+        afterJson: { stageStatus: prevStage },
       });
       return u;
-    });
-
-    if (!updated) {
-      return NextResponse.json(
-        { error: "Lệnh sản xuất vừa bị thay đổi (409 Conflict). Vui lòng tải lại." },
-        { status: 409 }
-      );
     }
-    return NextResponse.json({ item: updated });
-  }
 
-  if (action === "save_stage") {
-    const targetStage = stageCode ?? "MECHANICAL";
-    const updated = await db.transaction(async (tx) => {
-      const [u] = await tx
-        .update(productionOrders)
-        .set({
-          serialNumbers: serialNumbers ?? existing.serialNumbers,
-          updatedBy: auth.user.id,
-          updatedAt: new Date(),
-          version: sql`${productionOrders.version} + 1`,
-        })
-        .where(and(eq(productionOrders.id, id), eq(productionOrders.version, version)))
-        .returning();
-      if (!u) return null;
-
+    if (action === "save_stage") {
+      await assertAnyPermission(auth.user, ["assembly.lsx.write"], "Không có quyền cập nhật tiến độ Lắp ráp.", {
+        entityType: "PRODUCTION_ORDER",
+        entityId: id,
+      });
+      if (!(LSX_ACTIVE_STAGES as readonly string[]).includes(existing.stageStatus)) {
+        throw new DomainError(
+          `LSX đang ở trạng thái ${existing.stageStatus}, không thể cập nhật hồ sơ công đoạn.`,
+          "LSX_NOT_ACTIVE",
+          409
+        );
+      }
+      const targetStage = stageCode ?? "MECHANICAL";
+      const [u] = await tx.update(productionOrders).set({ serialNumbers: serials, ...bump }).where(guard).returning();
+      if (!u) throw new DomainError("Lệnh sản xuất vừa bị thay đổi (409 Conflict).", "VERSION_CONFLICT", 409);
       await tx
         .insert(productionOrderStageLogs)
         .values({
@@ -197,76 +160,69 @@ export async function PATCH(
             checklistNotes: checklistNotes || null,
           },
         });
+      await writeAuditLog(tx, {
+        actorId: auth.user.id,
+        action: "LSX_SAVE_STAGE",
+        entityType: "PRODUCTION_ORDER",
+        entityId: id,
+        afterJson: { stageCode: targetStage, serialCount: serials.length },
+      });
       return u;
-    });
+    }
 
-    if (!updated) {
-      return NextResponse.json(
-        { error: "Lệnh sản xuất vừa bị thay đổi (409 Conflict). Vui lòng tải lại." },
-        { status: 409 }
+    const t = resolveTransition(LSX_MACHINE, action as MachineAction, existing.stageStatus, `LSX ${existing.code}`);
+    await assertAnyPermission(
+      auth.user,
+      [...t.permissions],
+      action === "approve" || action === "cancel"
+        ? "Quy định Lộc Giang: Chỉ Quản lý / BGĐ mới có quyền duyệt hoặc hủy Lệnh sản xuất (LSX)."
+        : "Không có quyền cập nhật tiến độ Lắp ráp.",
+      { entityType: "PRODUCTION_ORDER", entityId: id }
+    );
+
+    if (action === "cancel" && (!notes || notes.trim().length < 3)) {
+      throw new DomainError("Bắt buộc nhập lý do khi từ chối / hủy Lệnh sản xuất.", "REASON_REQUIRED", 400);
+    }
+    // ISO 13485 DHR: serials are mandatory before handing the build over to QC (always enforced).
+    if (action === "handover_qc" && serials.length === 0) {
+      throw new DomainError(
+        "Chuẩn DHR ISO 13485: Bắt buộc khai báo danh sách Số Serial thiết bị đã lắp ráp trước khi bàn giao sang QC.",
+        "DHR_SERIAL_REQUIRED",
+        400
       );
     }
-    return NextResponse.json({ item: updated });
-  }
 
-  const nextStage = ACTION_TO_STAGE[action]!;
-  const mergedSerials = serialNumbers && serialNumbers.length > 0 ? serialNumbers : existing.serialNumbers;
-
-  if (action === "handover_qc" && enforceDhr && mergedSerials.length === 0) {
-    return NextResponse.json(
-      {
-        error:
-          "Chuẩn DHR ISO 13485: Bắt buộc khai báo danh sách Số Serial thiết bị đã lắp ráp trước khi bàn giao sang QC.",
-        code: "DHR_SERIAL_REQUIRED",
-      },
-      { status: 400 }
-    );
-  }
-
-  const updated = await db.transaction(async (tx) => {
     const [u] = await tx
       .update(productionOrders)
       .set({
-        stageStatus: nextStage,
-        serialNumbers: mergedSerials,
-        rejectionReason: action === "cancel" ? notes ?? null : undefined,
+        stageStatus: t.to,
+        serialNumbers: serials,
+        rejectionReason: action === "cancel" ? notes!.trim() : undefined,
         approvedBy: action === "approve" ? auth.user.id : undefined,
         approvedAt: action === "approve" ? new Date() : undefined,
-        notes: notes ?? undefined,
-        updatedBy: auth.user.id,
-        updatedAt: new Date(),
-        version: sql`${productionOrders.version} + 1`,
+        notes: action === "cancel" ? undefined : (notes ?? undefined),
+        ...bump,
       })
-      .where(and(eq(productionOrders.id, id), eq(productionOrders.version, version)))
+      .where(guard)
       .returning();
+    if (!u) throw new DomainError("Lệnh sản xuất vừa bị thay đổi (409 Conflict).", "VERSION_CONFLICT", 409);
 
-    if (!u) return null;
-
-    if (["MECHANICAL", "ELECTRICAL", "ASSEMBLED", "IN_QC"].includes(nextStage)) {
+    if (["MECHANICAL", "ELECTRICAL", "ASSEMBLED", "IN_QC"].includes(t.to)) {
+      const log = {
+        status: "DONE",
+        technicianName: technicianName || auth.user.fullName,
+        componentLotTrace: componentLotTrace || null,
+        checklistNotes: checklistNotes || notes || null,
+        reworkReason: null,
+        completedBy: auth.user.id,
+        completedAt: new Date(),
+      };
       await tx
         .insert(productionOrderStageLogs)
-        .values({
-          productionOrderId: id,
-          stageCode: nextStage,
-          status: "DONE",
-          technicianName: technicianName || auth.user.fullName,
-          componentLotTrace: componentLotTrace || null,
-          checklistNotes: checklistNotes || notes || null,
-          reworkReason: null,
-          completedBy: auth.user.id,
-          completedAt: new Date(),
-        })
+        .values({ productionOrderId: id, stageCode: t.to, ...log })
         .onConflictDoUpdate({
           target: [productionOrderStageLogs.productionOrderId, productionOrderStageLogs.stageCode],
-          set: {
-            status: "DONE",
-            technicianName: technicianName || auth.user.fullName,
-            componentLotTrace: componentLotTrace || null,
-            checklistNotes: checklistNotes || notes || null,
-            reworkReason: null,
-            completedBy: auth.user.id,
-            completedAt: new Date(),
-          },
+          set: log,
         });
     }
 
@@ -275,18 +231,14 @@ export async function PATCH(
       action: `LSX_${action.toUpperCase()}`,
       entityType: "PRODUCTION_ORDER",
       entityId: id,
-      afterJson: { stageStatus: u.stageStatus, version: u.version, serialCount: mergedSerials.length },
+      reason: action === "cancel" ? notes!.trim() : undefined,
+      beforeJson: { stageStatus: existing.stageStatus },
+      afterJson: { stageStatus: u.stageStatus, version: u.version, serialCount: serials.length },
     });
-
     return u;
   });
 
-  if (!updated) {
-    return NextResponse.json(
-      { error: "Lệnh sản xuất vừa bị thay đổi (409 Conflict). Vui lòng tải lại." },
-      { status: 409 }
-    );
-  }
-
   return NextResponse.json({ item: updated });
 }
+
+export const PATCH = withApi(handlePATCH);

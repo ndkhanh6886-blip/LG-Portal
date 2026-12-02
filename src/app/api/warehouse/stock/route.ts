@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import ExcelJS from "exceljs";
-import { and, desc, eq, ilike, or, sql } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
+import { productSearchCondition } from "@/lib/search";
 import { db } from "@/db";
 import { locations, products, warehouseStockBalances } from "@/db/schema";
 import { requireAuth } from "@/lib/auth/rbac";
-import { removeVietnameseTones } from "@/lib/text";
+import { withApi } from "@/lib/http";
 
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
   const auth = await requireAuth("warehouse.stock.read");
   if ("errorResponse" in auth) return auth.errorResponse;
 
@@ -22,15 +23,8 @@ export async function GET(req: NextRequest) {
     conditions.push(eq(warehouseStockBalances.locationId, locationId));
   }
   if (q) {
-    const qNorm = removeVietnameseTones(q);
     conditions.push(
-      or(
-        ilike(products.sku, `%${q}%`),
-        ilike(products.name, `%${q}%`),
-        ilike(products.nameUnaccent, `%${qNorm}%`),
-        ilike(warehouseStockBalances.lotCodeNorm, `%${q}%`),
-        ilike(warehouseStockBalances.serialNoNorm, `%${q}%`)
-      )!
+      productSearchCondition(q, [sql`${warehouseStockBalances.lotCodeNorm}`, sql`${warehouseStockBalances.serialNoNorm}`])
     );
   }
 
@@ -128,3 +122,5 @@ export async function GET(req: NextRequest) {
     },
   });
 }
+
+export const GET = withApi(handleGET);

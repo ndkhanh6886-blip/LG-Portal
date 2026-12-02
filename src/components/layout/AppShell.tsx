@@ -17,6 +17,8 @@ import {
   Building2,
   PanelLeftClose,
   PanelLeftOpen,
+  Users,
+  KeyRound,
 } from "lucide-react";
 import { WarehouseModule } from "@/components/warehouse/WarehouseModule";
 import { SalesModule } from "@/components/sales/SalesModule";
@@ -27,12 +29,15 @@ import { QcModule } from "@/components/qc/QcModule";
 import { AccountingModule } from "@/components/accounting/AccountingModule";
 import { LegalModule } from "@/components/legal/LegalModule";
 import { ApplicationModule } from "@/components/app/ApplicationModule";
+import { AdminUsersModule } from "@/components/admin/AdminUsersModule";
+import { ChangePasswordModal } from "@/components/layout/ChangePasswordModal";
 
 export interface NavUserSummary {
   id: string;
   username: string;
   fullName: string;
   isAdmin: boolean;
+  mustChangePassword: boolean;
   permissions: string[];
   roles: Array<{ roleName: string; departmentName: string }>;
 }
@@ -109,6 +114,13 @@ const MODULE_TABS: ModuleTab[] = [
     icon: Cpu,
     phaseNote: "Phase 6 — Demo 6 bước, Đánh giá khả thi R&D, Xử lý sự cố 6 bước",
   },
+  {
+    key: "admin",
+    label: "Quản trị TK",
+    requiredPermission: "admin.users.manage",
+    icon: Users,
+    phaseNote: "Quản trị tài khoản, phân quyền theo bộ phận, khóa / đặt lại mật khẩu",
+  },
 ];
 
 interface AlertItem {
@@ -163,23 +175,34 @@ export function AppShell({ user }: { user: NavUserSummary }) {
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [alertsList, setAlertsList] = useState<AlertItem[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [canSweep, setCanSweep] = useState(false);
+  const [alertsError, setAlertsError] = useState<string | null>(null);
+  const [pwOpen, setPwOpen] = useState(false);
 
   async function fetchAlerts() {
     const r = await fetch("/api/alerts");
-    if (!r.ok) return;
-    const d = (await r.json()) as { items?: AlertItem[]; unreadCount?: number };
+    if (!r.ok) {
+      setAlertsError(r.status === 401 ? "Phiên đăng nhập đã hết hạn." : "Không tải được cảnh báo.");
+      return;
+    }
+    const d = (await r.json()) as { items?: AlertItem[]; unreadCount?: number; canSweep?: boolean };
     setAlertsList(d.items ?? []);
     setUnreadCount(d.unreadCount ?? 0);
+    setCanSweep(Boolean(d.canSweep));
+    setAlertsError(null);
   }
 
   useEffect(() => {
+    if (user.mustChangePassword) return;
     void fetchAlerts();
-  }, []);
+  }, [user.mustChangePassword]);
 
   async function refreshAlertsSweep() {
     const res = await fetch("/api/alerts", { method: "POST" });
     if (res.ok) {
       await fetchAlerts();
+    } else {
+      setAlertsError("Không thể quét cảnh báo (thiếu quyền hoặc lỗi máy chủ).");
     }
   }
 
@@ -252,8 +275,36 @@ export function AppShell({ user }: { user: NavUserSummary }) {
     }
   }
 
+  if (user.mustChangePassword) {
+    return (
+      <div className="min-h-screen bg-[#f8faf6]">
+        <ChangePasswordModal forced onDone={() => router.refresh()} />
+        <div className="fixed bottom-4 right-4 z-[110]">
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="rounded-md border border-[#dce3d5] bg-white px-3 py-1.5 text-xs text-[#526071]"
+          >
+            Đăng xuất
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="flex min-h-screen bg-[#f8faf6] text-[#121826]">
+      {pwOpen && (
+        <ChangePasswordModal
+          forced={false}
+          onDone={() => {
+            // Other sessions were revoked; this one stays valid.
+            setPwOpen(false);
+            window.alert("Đã đổi mật khẩu thành công.");
+          }}
+          onCancel={() => setPwOpen(false)}
+        />
+      )}
       {/* Compact Collapsible Olive Sidebar */}
       <aside
         className={`no-print flex shrink-0 flex-col bg-[#384e25] text-white transition-all duration-150 ${
@@ -324,6 +375,17 @@ export function AppShell({ user }: { user: NavUserSummary }) {
           )}
           <button
             type="button"
+            onClick={() => setPwOpen(true)}
+            title="Đổi mật khẩu"
+            className={`mb-1.5 flex w-full items-center justify-center rounded-md border border-white/20 py-1.5 text-xs font-medium text-white hover:bg-white/10 ${
+              collapsed ? "px-1" : "gap-1.5 px-2"
+            }`}
+          >
+            <KeyRound className="h-3.5 w-3.5 shrink-0" />
+            {!collapsed && <span>Đổi mật khẩu</span>}
+          </button>
+          <button
+            type="button"
             disabled={loggingOut}
             onClick={handleLogout}
             title="Đăng xuất"
@@ -384,15 +446,20 @@ export function AppShell({ user }: { user: NavUserSummary }) {
                           Đọc tất cả
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => void refreshAlertsSweep()}
-                        className="text-[11px] font-semibold text-[#3e5629] hover:underline"
-                      >
-                        Quét ngay
-                      </button>
+                      {canSweep && (
+                        <button
+                          type="button"
+                          onClick={() => void refreshAlertsSweep()}
+                          className="text-[11px] font-semibold text-[#3e5629] hover:underline"
+                        >
+                          Quét ngay
+                        </button>
+                      )}
                     </div>
                   </div>
+                  {alertsError && (
+                    <div className="mt-2 rounded bg-red-50 px-2 py-1 text-[11px] text-red-700">{alertsError}</div>
+                  )}
                   <div className="mt-2 max-h-80 space-y-2 overflow-y-auto">
                     {alertsList.length === 0 ? (
                       <div className="py-4 text-center text-xs text-[#526071]">
@@ -462,6 +529,8 @@ export function AppShell({ user }: { user: NavUserSummary }) {
             <LegalModule />
           ) : activeTab?.key === "app" ? (
             <ApplicationModule />
+          ) : activeTab?.key === "admin" ? (
+            <AdminUsersModule currentUserId={user.id} />
           ) : (
             <WarehouseModule />
           )}

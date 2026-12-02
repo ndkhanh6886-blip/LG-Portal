@@ -5,6 +5,7 @@ import { db } from "@/db";
 import { salesPipelineActivities, salesPipelineStepLogs } from "@/db/schema";
 import { requireAuth } from "@/lib/auth/rbac";
 import { writeAuditLog } from "@/lib/audit";
+import { withApi } from "@/lib/http";
 
 const advanceSchema = z.object({
   mode: z.enum(["ADVANCE", "SAVE_STEP"]).default("ADVANCE"),
@@ -30,7 +31,7 @@ const STEP_NAMES: Record<number, string> = {
   8: "Báo cáo kết quả",
 };
 
-export async function POST(
+async function handlePOST(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
@@ -216,3 +217,5 @@ export async function POST(
 
   return NextResponse.json({ item: updated });
 }
+
+export const POST = withApi(handlePOST);

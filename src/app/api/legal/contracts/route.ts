@@ -7,6 +7,7 @@ import { requireAuth } from "@/lib/auth/rbac";
 import { nextDocumentCode } from "@/lib/sequence";
 import { writeAuditLog } from "@/lib/audit";
 import { getFilesByEntityIds } from "@/lib/files/attach-map";
+import { withApi } from "@/lib/http";
 
 const createContractSchema = z.object({
   contractType: z.enum([
@@ -26,7 +27,7 @@ const createContractSchema = z.object({
   notes: z.string().optional().nullable(),
 });
 
-export async function GET() {
+async function handleGET() {
   const auth = await requireAuth("legal.contract.read");
   if ("errorResponse" in auth) return auth.errorResponse;
 
@@ -57,7 +58,7 @@ export async function GET() {
   });
 }
 
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   const auth = await requireAuth("legal.contract.write");
   if ("errorResponse" in auth) return auth.errorResponse;
 
@@ -110,3 +111,6 @@ export async function POST(req: NextRequest) {
 
   return NextResponse.json({ item: created }, { status: 201 });
 }
+
+export const GET = withApi(handleGET);
+export const POST = withApi(handlePOST);

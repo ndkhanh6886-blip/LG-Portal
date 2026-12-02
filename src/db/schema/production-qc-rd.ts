@@ -56,6 +56,8 @@ export const productionOrders = pgTable(
     uniqueIndex("production_orders_lot_uq").on(sql`UPPER(TRIM(${t.autoLotCode}))`),
     check("prod_order_planned_pos_chk", sql`${t.plannedQty} > 0`),
     check("prod_order_stocked_non_neg_chk", sql`${t.stockedQty} >= 0`),
+    check("prod_order_stocked_lte_planned_chk", sql`${t.stockedQty} <= ${t.plannedQty}`),
+    check("prod_order_stage_status_chk", sql`${t.stageStatus} IN ('DRAFT', 'APPROVED', 'MECHANICAL', 'ELECTRICAL', 'ASSEMBLED', 'IN_QC', 'PARTIAL_STOCKED', 'COMPLETED', 'CANCELED')`),
   ]
 );
 
@@ -125,6 +127,7 @@ export const qcRecords = pgTable(
     check("qc_passed_non_neg_chk", sql`${t.passedQty} >= 0`),
     check("qc_failed_non_neg_chk", sql`${t.failedQty} >= 0`),
     check("qc_sum_lte_inspected_chk", sql`${t.passedQty} + ${t.failedQty} <= ${t.inspectedQty}`),
+    index("qc_records_lsx_idx").on(t.productionOrderId),
   ]
 );
 

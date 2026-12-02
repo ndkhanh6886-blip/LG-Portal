@@ -8,6 +8,7 @@ import { nextDocumentCode } from "@/lib/sequence";
 import { getTodayVietnamDateStr } from "@/lib/accounting/debt-calc";
 import { writeAuditLog } from "@/lib/audit";
 import { getFilesByEntityIds } from "@/lib/files/attach-map";
+import { withApi } from "@/lib/http";
 
 const createRegSchema = z.object({
   productId: z.string().uuid(),
@@ -39,7 +40,7 @@ function computeExpiryStatus(expiryDate: string | null): "VALID" | "EXPIRING_SOO
   return "VALID";
 }
 
-export async function GET() {
+async function handleGET() {
   const auth = await requireAuth("legal.registry.read");
   if ("errorResponse" in auth) return auth.errorResponse;
 
@@ -75,7 +76,7 @@ export async function GET() {
   });
 }
 
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   const auth = await requireAuth("legal.registry.write");
   if ("errorResponse" in auth) return auth.errorResponse;
 
@@ -131,3 +132,6 @@ export async function POST(req: NextRequest) {
 
   return NextResponse.json({ item: created }, { status: 201 });
 }
+
+export const GET = withApi(handleGET);
+export const POST = withApi(handlePOST);

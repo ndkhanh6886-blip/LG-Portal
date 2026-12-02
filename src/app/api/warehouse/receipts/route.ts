@@ -2,11 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { goodsReceiptItems, goodsReceipts, locations, products } from "@/db/schema";
+import { goodsReceiptItems, goodsReceipts, locations, products, purchaseOrderItems, purchaseOrders } from "@/db/schema";
 import { requireAuth } from "@/lib/auth/rbac";
 import { nextDocumentCode } from "@/lib/sequence";
 import { normalizeCode } from "@/lib/text";
 import { writeAuditLog } from "@/lib/audit";
+import { DomainError, dateOnly, withApi } from "@/lib/http";
 
 const receiptItemSchema = z.object({
   productId: z.string().uuid(),
@@ -31,12 +32,12 @@ const createReceiptSchema = z.object({
   purchaseOrderId: z.string().uuid().optional().nullable(),
   sourceRefType: z.string().max(32).optional().nullable(),
   sourceRefId: z.string().uuid().optional().nullable(),
-  receiptDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Ngày nhập phải theo định dạng YYYY-MM-DD."),
+  receiptDate: dateOnly,
   notes: z.string().optional().nullable(),
   items: z.array(receiptItemSchema).min(1, "Phiếu nhập phải có ít nhất 1 dòng hàng."),
 });
 
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
   const auth = await requireAuth("warehouse.stock.read");
   if ("errorResponse" in auth) return auth.errorResponse;
 
@@ -116,7 +117,7 @@ export async function GET(req: NextRequest) {
   });
 }
 
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   const auth = await requireAuth("warehouse.pn.create");
   if ("errorResponse" in auth) return auth.errorResponse;
 
@@ -176,7 +177,57 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  if (data.receiptType === "DEPT_NVL_RETURN") {
+    throw new DomainError(
+      "PN hoàn trả NVL được tạo tự động từ chức năng Hoàn trả NVL dư của bộ phận.",
+      "USE_DEPT_RETURN_FLOW",
+      400
+    );
+  }
+  if (data.purchaseOrderId && data.receiptType !== "PO_NVL_OEM") {
+    throw new DomainError("Chỉ PN Nhập mua (PO_NVL_OEM) được liên kết PO.", "INVALID_PO_LINK", 400);
+  }
+
   const created = await db.transaction(async (tx) => {
+    if (data.purchaseOrderId) {
+      await tx.execute(sql`SELECT id FROM purchase_orders WHERE id = ${data.purchaseOrderId} FOR UPDATE`);
+      const [po] = await tx.select().from(purchaseOrders).where(eq(purchaseOrders.id, data.purchaseOrderId)).limit(1);
+      if (!po) throw new DomainError("Không tìm thấy PO liên kết.", "PO_NOT_FOUND", 404);
+      if (!["APPROVED", "ORDERED", "PARTIAL_RECEIVED"].includes(po.status)) {
+        throw new DomainError(
+          `PO ${po.code} đang ở trạng thái ${po.status}, không thể lập phiếu nhập.`,
+          "PO_NOT_RECEIVABLE",
+          409
+        );
+      }
+      const poLines = await tx.select().from(purchaseOrderItems).where(eq(purchaseOrderItems.purchaseOrderId, po.id));
+      // Quantities on other PNs of this PO still waiting for confirmation also consume the balance.
+      const pendingRows = await tx
+        .select({ productId: goodsReceiptItems.productId, qty: goodsReceiptItems.quantity })
+        .from(goodsReceiptItems)
+        .innerJoin(goodsReceipts, eq(goodsReceiptItems.goodsReceiptId, goodsReceipts.id))
+        .where(
+          and(eq(goodsReceipts.purchaseOrderId, po.id), inArray(goodsReceipts.status, ["DRAFT", "PENDING_CONFIRM"]))
+        );
+      const want = new Map<string, number>();
+      for (const it of data.items) want.set(it.productId, (want.get(it.productId) ?? 0) + it.quantity);
+      for (const [productId, qty] of want) {
+        const matches = poLines.filter((l) => l.productId === productId);
+        if (matches.length === 0) {
+          throw new DomainError(`Mặt hàng nhập không có trong PO ${po.code}.`, "LINE_NOT_IN_PO", 400);
+        }
+        const pending = pendingRows.filter((r) => r.productId === productId).reduce((s, r) => s + Number(r.qty), 0);
+        const remaining = matches.reduce((s, l) => s + Number(l.quantity) - Number(l.receivedQty), 0) - pending;
+        if (qty > remaining + 0.0001) {
+          throw new DomainError(
+            `Chặn nhập vượt PO ${po.code}: còn được nhập ${Number(remaining.toFixed(4))}, yêu cầu ${qty}.`,
+            "OVER_RECEIPT_BLOCKED",
+            400
+          );
+        }
+      }
+    }
+
     const code = await nextDocumentCode(tx, "PN");
     const [receipt] = await tx
       .insert(goodsReceipts)
@@ -224,3 +275,6 @@ export async function POST(req: NextRequest) {
 
   return NextResponse.json({ item: created }, { status: 201 });
 }
+
+export const GET = withApi(handleGET);
+export const POST = withApi(handlePOST);

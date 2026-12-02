@@ -15,6 +15,7 @@ import { requireAuth } from "@/lib/auth/rbac";
 import { nextDocumentCode } from "@/lib/sequence";
 import { computeDocumentTotals } from "@/lib/commerce/pricing";
 import { writeAuditLog } from "@/lib/audit";
+import { withApi } from "@/lib/http";
 
 const poLineSchema = z.object({
   productId: z.string().uuid(),
@@ -42,7 +43,7 @@ const createPoSchema = z.discriminatedUnion("mode", [
   }),
 ]);
 
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
   const auth = await requireAuth("procurement.po.read");
   if ("errorResponse" in auth) return auth.errorResponse;
 
@@ -86,6 +87,7 @@ export async function GET(req: NextRequest) {
       grandTotal: purchaseOrders.grandTotal,
       paymentTermDays: purchaseOrders.paymentTermDays,
       notes: purchaseOrders.notes,
+      statusReason: purchaseOrders.statusReason,
       version: purchaseOrders.version,
       createdAt: purchaseOrders.createdAt,
     })
@@ -174,7 +176,7 @@ export async function GET(req: NextRequest) {
   });
 }
 
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   const auth = await requireAuth("procurement.po.write");
   if ("errorResponse" in auth) return auth.errorResponse;
 
@@ -354,3 +356,6 @@ export async function POST(req: NextRequest) {
 
   return NextResponse.json({ item: created }, { status: 201 });
 }
+
+export const GET = withApi(handleGET);
+export const POST = withApi(handlePOST);

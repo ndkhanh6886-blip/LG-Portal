@@ -17,6 +17,7 @@ export default async function HomePage() {
         username: user.username,
         fullName: user.fullName,
         isAdmin: user.isAdmin,
+        mustChangePassword: user.mustChangePassword,
         permissions: Array.from(user.permissions),
         roles: user.roles.map((r) => ({
           roleName: r.roleName,

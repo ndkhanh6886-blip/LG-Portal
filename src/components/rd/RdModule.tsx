@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import { firstHttpError, safeJson } from "@/lib/client/api";
 import {
   Plus,
   RefreshCw,
@@ -95,9 +96,11 @@ export function RdModule() {
     try {
       const [rRes, pRes] = await Promise.all([
         fetch("/api/rd/projects"),
-        fetch("/api/catalog/products?pageSize=100"),
+        fetch("/api/catalog/products?lookup=1"),
       ]);
-      const [rData, pData] = await Promise.all([rRes.json(), pRes.json()]);
+      const httpWarning = firstHttpError(rRes, pRes);
+      const [rData, pData] = await Promise.all([safeJson(rRes), safeJson(pRes)]);
+      if (httpWarning) setError(httpWarning);
       const items = (rData.items ?? []) as RdProjectRow[];
       setProjects(items);
       setStepDefs(rData.stepDefinitions ?? []);

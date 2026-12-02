@@ -1,25 +1,27 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { desc, eq, sql } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 import { db } from "@/db";
-import { deliverySlipItems, deliverySlips, invoices, purchaseOrders } from "@/db/schema";
+import { deliverySlips, invoices, purchaseOrders } from "@/db/schema";
+import { deliverySlipGrossValue, purchaseOrderGrossValue } from "@/lib/accounting/source-value";
 import { requireAuth } from "@/lib/auth/rbac";
 import { nextDocumentCode } from "@/lib/sequence";
 import { writeAuditLog } from "@/lib/audit";
 import { getFilesByEntityIds } from "@/lib/files/attach-map";
+import { DomainError, dateOnly, parseOrThrow, pgErrorCode, readJson, withApi } from "@/lib/http";
 
 const createInvoiceSchema = z.object({
   direction: z.enum(["AR_CUSTOMER", "AP_SUPPLIER"]),
   deliverySlipId: z.string().uuid().optional().nullable(),
   purchaseOrderId: z.string().uuid().optional().nullable(),
   invoiceNumber: z.string().trim().min(1, "Số hóa đơn là bắt buộc.").max(64),
-  invoiceDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  invoiceAmount: z.coerce.number().min(0),
+  invoiceDate: dateOnly,
+  invoiceAmount: z.coerce.number().min(0).max(1e14),
   status: z.enum(["NOT_ISSUED", "ISSUED", "ADJUSTED", "REPLACED"]).default("ISSUED"),
   notes: z.string().optional().nullable(),
 });
 
-export async function GET() {
+async function handleGET() {
   const auth = await requireAuth("accounting.invoice.read");
   if ("errorResponse" in auth) return auth.errorResponse;
 
@@ -53,76 +55,76 @@ export async function GET() {
   });
 }
 
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   const auth = await requireAuth("accounting.invoice.write");
   if ("errorResponse" in auth) return auth.errorResponse;
 
-  let body: unknown;
+  const data = parseOrThrow(createInvoiceSchema, await readJson(req), "Dữ liệu hóa đơn không hợp lệ.");
+
+  // AR invoices reference a PG, AP invoices a PO - never both, never the wrong one.
+  if (data.direction === "AR_CUSTOMER" && (!data.deliverySlipId || data.purchaseOrderId)) {
+    throw new DomainError("Hóa đơn bán ra phải liên kết đúng 1 Phiếu giao hàng (PG).", "INVALID_SOURCE", 400);
+  }
+  if (data.direction === "AP_SUPPLIER" && (!data.purchaseOrderId || data.deliverySlipId)) {
+    throw new DomainError("Hóa đơn mua vào phải liên kết đúng 1 Đơn mua hàng (PO).", "INVALID_SOURCE", 400);
+  }
+
   try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "Dữ liệu JSON không hợp lệ." }, { status: 400 });
-  }
+    const created = await db.transaction(async (tx) => {
+      let expectedAmount: number;
+      if (data.deliverySlipId) {
+        const pg = await deliverySlipGrossValue(tx, data.deliverySlipId);
+        if (pg.status !== "ISSUED" && pg.status !== "RECEIVED") {
+          throw new DomainError(`PG ${pg.code} chưa phát hành hoặc đã hủy.`, "SOURCE_NOT_ISSUED", 409);
+        }
+        expectedAmount = pg.value;
+      } else {
+        const po = await purchaseOrderGrossValue(tx, data.purchaseOrderId!);
+        if (po.status === "DRAFT" || po.status === "CANCELED") {
+          throw new DomainError(`PO ${po.code} chưa duyệt hoặc đã hủy.`, "SOURCE_NOT_APPROVED", 409);
+        }
+        expectedAmount = po.value;
+      }
+      // Tolerance: 1,000 đ rounding difference (VAT rounding per line on the supplier side).
+      const isAmountMismatch = Math.abs(expectedAmount - data.invoiceAmount) > 1000;
 
-  const parsed = createInvoiceSchema.safeParse(body);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: parsed.error.issues[0]?.message ?? "Dữ liệu hóa đơn không hợp lệ." },
-      { status: 400 }
-    );
-  }
+      const code = await nextDocumentCode(tx, "INV");
+      const [inv] = await tx
+        .insert(invoices)
+        .values({
+          code,
+          direction: data.direction,
+          deliverySlipId: data.deliverySlipId ?? null,
+          purchaseOrderId: data.purchaseOrderId ?? null,
+          invoiceNumber: data.invoiceNumber,
+          invoiceDate: data.invoiceDate,
+          invoiceAmount: data.invoiceAmount.toFixed(2),
+          status: data.status,
+          isAmountMismatch,
+          notes: data.notes ?? null,
+          createdBy: auth.user.id,
+          updatedBy: auth.user.id,
+        })
+        .returning();
+      if (!inv) throw new Error("Failed to create invoice");
 
-  const data = parsed.data;
-  let expectedAmount: number | null = null;
-  if (data.deliverySlipId) {
-    const [sumRow] = await db
-      .select({ total: sql<string>`COALESCE(SUM(${deliverySlipItems.lineTotal}), 0)` })
-      .from(deliverySlipItems)
-      .where(eq(deliverySlipItems.deliverySlipId, data.deliverySlipId));
-    expectedAmount = Number(sumRow?.total ?? 0);
-  } else if (data.purchaseOrderId) {
-    const [po] = await db
-      .select({ grandTotal: purchaseOrders.grandTotal })
-      .from(purchaseOrders)
-      .where(eq(purchaseOrders.id, data.purchaseOrderId))
-      .limit(1);
-    if (po) expectedAmount = Number(po.grandTotal);
-  }
-
-  const isAmountMismatch =
-    expectedAmount !== null && Math.abs(expectedAmount - data.invoiceAmount) > 1000;
-
-  const created = await db.transaction(async (tx) => {
-    const code = await nextDocumentCode(tx, "INV");
-    const [inv] = await tx
-      .insert(invoices)
-      .values({
-        code,
-        direction: data.direction,
-        deliverySlipId: data.deliverySlipId ?? null,
-        purchaseOrderId: data.purchaseOrderId ?? null,
-        invoiceNumber: data.invoiceNumber,
-        invoiceDate: data.invoiceDate,
-        invoiceAmount: data.invoiceAmount.toFixed(2),
-        status: data.status,
-        isAmountMismatch,
-        notes: data.notes ?? null,
-        createdBy: auth.user.id,
-        updatedBy: auth.user.id,
-      })
-      .returning();
-
-    if (!inv) throw new Error("Failed to create invoice");
-
-    await writeAuditLog(tx, {
-      actorId: auth.user.id,
-      action: "INVOICE_CREATE",
-      entityType: "INVOICE",
-      entityId: inv.id,
-      afterJson: { code: inv.code, invoiceNumber: inv.invoiceNumber, isAmountMismatch },
+      await writeAuditLog(tx, {
+        actorId: auth.user.id,
+        action: "INVOICE_CREATE",
+        entityType: "INVOICE",
+        entityId: inv.id,
+        afterJson: { code: inv.code, invoiceNumber: inv.invoiceNumber, isAmountMismatch, expectedAmount },
+      });
+      return inv;
     });
-    return inv;
-  });
-
-  return NextResponse.json({ item: created }, { status: 201 });
+    return NextResponse.json({ item: created }, { status: 201 });
+  } catch (err) {
+    if (pgErrorCode(err) === "23505") {
+      throw new DomainError("Số hóa đơn này đã được ghi nhận trước đó.", "DUPLICATE_INVOICE_NUMBER", 409);
+    }
+    throw err;
+  }
 }
+
+export const GET = withApi(handleGET);
+export const POST = withApi(handlePOST);

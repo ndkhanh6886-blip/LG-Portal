@@ -3,8 +3,9 @@ import { cookies } from "next/headers";
 import { SESSION_COOKIE_NAME, getCurrentUser, revokeSessionByRawToken } from "@/lib/auth/session";
 import { writeAuditLog } from "@/lib/audit";
 import { db } from "@/db";
+import { getClientIp, withApi } from "@/lib/http";
 
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   const cookieStore = await cookies();
   const rawToken = cookieStore.get(SESSION_COOKIE_NAME)?.value;
   const user = await getCurrentUser();
@@ -19,7 +20,7 @@ export async function POST(req: NextRequest) {
       action: "LOGOUT",
       entityType: "USER",
       entityId: user.id,
-      ipAddress: req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? null,
+      ipAddress: getClientIp(req),
     });
   }
 
@@ -33,3 +34,5 @@ export async function POST(req: NextRequest) {
   });
   return res;
 }
+
+export const POST = withApi(handlePOST);

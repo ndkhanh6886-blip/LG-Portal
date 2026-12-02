@@ -2,9 +2,17 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { and, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { fileAttachments, rdProjects, rdProjectSteps } from "@/db/schema";
+import {
+  fileAttachments,
+  legalProductRegistrations,
+  productBoms,
+  qcTestProtocols,
+  rdProjects,
+  rdProjectSteps,
+} from "@/db/schema";
 import { hasPermission, requireAuth } from "@/lib/auth/rbac";
 import { writeAuditLog } from "@/lib/audit";
+import { assertUuidParam, withApi } from "@/lib/http";
 
 const transferChecklistSchema = z.object({
   bomFinalized: z.boolean(),
@@ -44,14 +52,14 @@ const STEP_TO_STATUS: Record<number, string> = {
  * - Supports REJECT_TO_PREVIOUS to send a stage back for revision with audit trail.
  * - At Step 10 (Design Transfer), enforces all 5 DMR checklist items + targetProductId linkage.
  */
-export async function POST(
+async function handlePOST(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
   const auth = await requireAuth("rd.project.read");
   if ("errorResponse" in auth) return auth.errorResponse;
 
-  const { id } = await context.params;
+  const id = assertUuidParam((await context.params).id, "đề tài R&D");
   let body: unknown;
   try {
     body = await req.json();
@@ -132,7 +140,18 @@ export async function POST(
 
   const nextStep = proj.currentStep + 1;
 
-  // Role-based Stage-Gate checks
+  // Role-based Stage-Gate checks. Every step needs at least execute authority (rd.project.write);
+  // read-only users can never move a Design Control gate.
+  if (
+    ![2, 4, 10].includes(nextStep) &&
+    !hasPermission(auth.user, "rd.project.write") &&
+    !hasPermission(auth.user, "rd.project.approve")
+  ) {
+    return NextResponse.json(
+      { error: `Bước ${nextStep} yêu cầu quyền thực hiện R&D (rd.project.write).`, code: "FORBIDDEN" },
+      { status: 403 }
+    );
+  }
   if (nextStep === 2 && !hasPermission(auth.user, "app.feasibility.write") && !auth.user.isAdmin) {
     return NextResponse.json(
       { error: "Bước 2 (Đánh giá tính khả thi) thuộc thẩm quyền bộ phận Application (APP)." },
@@ -159,6 +178,16 @@ export async function POST(
     .limit(1);
 
   // Enforce mandatory DHF file attachment on documentary stages (3, 5, 6, 8, 9)
+  if (STEPS_REQUIRING_DHF_FILE.has(nextStep) && !stepRow) {
+    // Fail closed: a documentary gate without its step record can never be passed.
+    return NextResponse.json(
+      {
+        error: `Thiếu bản ghi Bước ${nextStep} của đề tài; không thể xác minh hồ sơ DHF. Liên hệ quản trị.`,
+        code: "DHF_STEP_RECORD_MISSING",
+      },
+      { status: 409 }
+    );
+  }
   if (STEPS_REQUIRING_DHF_FILE.has(nextStep) && stepRow) {
     const files = await db
       .select({ id: fileAttachments.id })
@@ -200,6 +229,42 @@ export async function POST(
           error:
             "Chặn Chuyển giao (Design Transfer): Bắt buộc liên kết mã Sản phẩm thương mại và xác nhận đủ 5 hạng mục DMR (BOM, SOP Lắp ráp, Tiêu chuẩn QC, Hồ sơ Pháp chế TBYT, Tài liệu Kinh doanh/APP).",
           code: "DESIGN_TRANSFER_INCOMPLETE",
+        },
+        { status: 400 }
+      );
+    }
+
+    // Verify the declarations against real master data instead of trusting checkboxes.
+    const [bom] = await db
+      .select({ id: productBoms.id })
+      .from(productBoms)
+      .where(and(eq(productBoms.productId, effectiveProdId), eq(productBoms.isActive, true)))
+      .limit(1);
+    const [protocol] = await db
+      .select({ id: qcTestProtocols.id })
+      .from(qcTestProtocols)
+      .where(and(eq(qcTestProtocols.productId, effectiveProdId), eq(qcTestProtocols.isActive, true)))
+      .limit(1);
+    const [legalReg] = await db
+      .select({ id: legalProductRegistrations.id })
+      .from(legalProductRegistrations)
+      .where(
+        and(
+          eq(legalProductRegistrations.productId, effectiveProdId),
+          sql`${legalProductRegistrations.status} <> 'EXPIRED'`,
+          sql`(${legalProductRegistrations.expiryDate} IS NULL OR ${legalProductRegistrations.expiryDate} >= CURRENT_DATE)`
+        )
+      )
+      .limit(1);
+    const missing: string[] = [];
+    if (!bom) missing.push("BOM đang hiệu lực (MRP)");
+    if (!protocol) missing.push("Protocol QC đang hiệu lực");
+    if (!legalReg) missing.push("Hồ sơ pháp lý TBYT còn hiệu lực");
+    if (missing.length > 0) {
+      return NextResponse.json(
+        {
+          error: `Chặn Chuyển giao (Design Transfer): mã sản phẩm đích chưa có ${missing.join(", ")}.`,
+          code: "DESIGN_TRANSFER_MASTER_DATA_MISSING",
         },
         { status: 400 }
       );
@@ -256,3 +321,5 @@ export async function POST(
 
   return NextResponse.json({ item: updated });
 }
+
+export const POST = withApi(handlePOST);

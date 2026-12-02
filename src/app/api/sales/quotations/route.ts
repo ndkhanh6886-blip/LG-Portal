@@ -8,6 +8,7 @@ import { requireAuth } from "@/lib/auth/rbac";
 import { nextDocumentCode } from "@/lib/sequence";
 import { computeDocumentTotals } from "@/lib/commerce/pricing";
 import { writeAuditLog } from "@/lib/audit";
+import { withApi } from "@/lib/http";
 
 const lineSchema = z.object({
   productId: z.string().uuid(),
@@ -33,7 +34,7 @@ const createQuotationSchema = z.discriminatedUnion("mode", [
   }),
 ]);
 
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
   const auth = await requireAuth("sales.qt.read");
   if ("errorResponse" in auth) return auth.errorResponse;
 
@@ -170,7 +171,7 @@ export async function GET(req: NextRequest) {
   });
 }
 
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   const auth = await requireAuth("sales.qt.write");
   if ("errorResponse" in auth) return auth.errorResponse;
 
@@ -312,3 +313,6 @@ export async function POST(req: NextRequest) {
 
   return NextResponse.json({ item: created }, { status: 201 });
 }
+
+export const GET = withApi(handleGET);
+export const POST = withApi(handlePOST);

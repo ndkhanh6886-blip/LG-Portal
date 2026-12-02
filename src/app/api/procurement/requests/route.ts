@@ -6,6 +6,7 @@ import { departments, products, purchaseRequestItems, purchaseRequests } from "@
 import { requireAuth } from "@/lib/auth/rbac";
 import { nextDocumentCode } from "@/lib/sequence";
 import { writeAuditLog } from "@/lib/audit";
+import { withApi } from "@/lib/http";
 
 const createPrSchema = z.object({
   departmentId: z.string().uuid(),
@@ -25,7 +26,7 @@ const createPrSchema = z.object({
     .min(1, "Phiếu đề xuất (PR) cần ít nhất 1 dòng hàng."),
 });
 
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
   const auth = await requireAuth("procurement.pr.read");
   if ("errorResponse" in auth) return auth.errorResponse;
 
@@ -57,6 +58,7 @@ export async function GET(req: NextRequest) {
       dueDate: purchaseRequests.dueDate,
       approvedAt: purchaseRequests.approvedAt,
       notes: purchaseRequests.notes,
+      statusReason: purchaseRequests.statusReason,
       version: purchaseRequests.version,
       createdAt: purchaseRequests.createdAt,
     })
@@ -105,7 +107,7 @@ export async function GET(req: NextRequest) {
   });
 }
 
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   const auth = await requireAuth("procurement.pr.write");
   if ("errorResponse" in auth) return auth.errorResponse;
 
@@ -165,3 +167,6 @@ export async function POST(req: NextRequest) {
 
   return NextResponse.json({ item: created }, { status: 201 });
 }
+
+export const GET = withApi(handleGET);
+export const POST = withApi(handlePOST);

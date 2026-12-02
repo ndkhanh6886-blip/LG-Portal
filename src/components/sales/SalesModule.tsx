@@ -1,6 +1,8 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import { firstHttpError, safeJson } from "@/lib/client/api";
+import { computeDocumentTotals } from "@/lib/commerce/pricing";
 import {
   Copy,
   Download,
@@ -78,6 +80,7 @@ interface SalesOrderRow {
   vatAmount?: string;
   grandTotal: string;
   notes?: string | null;
+  statusReason?: string | null;
   version: number;
   items: DocLineDetail[];
 }
@@ -262,25 +265,27 @@ export function SalesModule() {
     setError(null);
     try {
       const [cRes, pRes, qRes, oRes, pipeRes] = await Promise.all([
-        fetch("/api/catalog/partners?partnerType=CUSTOMER&pageSize=100"),
-        fetch("/api/catalog/products?pageSize=100"),
+        fetch("/api/catalog/partners?partnerType=CUSTOMER&lookup=1"),
+        fetch("/api/catalog/products?lookup=1"),
         fetch("/api/sales/quotations?pageSize=30"),
         fetch(
           `/api/sales/orders?orderType=${encodeURIComponent(filterType)}&fulfillmentStatus=${encodeURIComponent(filterFulfill)}&pageSize=30`
         ),
         fetch("/api/sales/pipeline"),
       ]);
+      const httpWarning = firstHttpError(cRes, pRes, qRes, oRes, pipeRes);
       if (!oRes.ok || !qRes.ok) {
         setError("Không thể tải dữ liệu Kinh doanh.");
         return;
       }
       const [cData, pData, qData, oData, pipeData] = await Promise.all([
-        cRes.json(),
-        pRes.json(),
-        qRes.json(),
-        oRes.json(),
-        pipeRes.json(),
+        safeJson(cRes),
+        safeJson(pRes),
+        safeJson(qRes),
+        safeJson(oRes),
+        safeJson(pipeRes),
       ]);
+      if (httpWarning) setError(httpWarning);
       const pipes: PipelineRow[] = pipeData.items ?? [];
       setCustomers(cData.items ?? []);
       setProducts(pData.items ?? []);
@@ -446,8 +451,12 @@ export function SalesModule() {
 
       {/* ORDERS TAB */}
       {subTab === "orders" && (() => {
-        const sub = docLines.reduce((s, l) => s + (Number(l.quantity) || 0) * (Number(l.unitPrice) || 0), 0);
-        const total = sub * (1 + (Number(docVat) || 0) / 100);
+        // Same rounding / tax logic as the server (tax-exclusive prices, VAT added on top).
+        const total = computeDocumentTotals(
+          docLines.map((l) => ({ quantity: Number(l.quantity) || 0, unitPrice: Number(l.unitPrice) || 0 })),
+          Number(docVat) || 0,
+          false
+        ).grandTotal;
         return (
         <div className="space-y-3">
           <form
@@ -675,6 +684,9 @@ export function SalesModule() {
                           {fulBadge.label}
                         </span>
                       </div>
+                      {o.statusReason && (o.approvalStatus === "REJECTED" || o.fulfillmentStatus === "CANCELED") && (
+                        <div className="mt-1 text-[10px] text-red-700">Lý do: {o.statusReason}</div>
+                      )}
                     </td>
                     <td className="px-3 py-2 text-right font-mono font-semibold">
                       {Number(o.grandTotal).toLocaleString("vi-VN")} đ
@@ -894,8 +906,12 @@ export function SalesModule() {
 
       {/* QUOTATIONS TAB */}
       {subTab === "quotations" && (() => {
-        const sub = docLines.reduce((s, l) => s + (Number(l.quantity) || 0) * (Number(l.unitPrice) || 0), 0);
-        const total = sub * (1 + (Number(docVat) || 0) / 100);
+        // Same rounding / tax logic as the server (tax-exclusive prices, VAT added on top).
+        const total = computeDocumentTotals(
+          docLines.map((l) => ({ quantity: Number(l.quantity) || 0, unitPrice: Number(l.unitPrice) || 0 })),
+          Number(docVat) || 0,
+          false
+        ).grandTotal;
         return (
         <div className="space-y-3">
           <form

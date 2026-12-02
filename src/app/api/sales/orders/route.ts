@@ -15,6 +15,7 @@ import { requireAuth } from "@/lib/auth/rbac";
 import { nextDocumentCode } from "@/lib/sequence";
 import { computeDocumentTotals } from "@/lib/commerce/pricing";
 import { writeAuditLog } from "@/lib/audit";
+import { DomainError, withApi } from "@/lib/http";
 
 const lineSchema = z.object({
   productId: z.string().uuid(),
@@ -46,7 +47,7 @@ const createSoSchema = z.discriminatedUnion("mode", [
   }),
 ]);
 
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
   const auth = await requireAuth("sales.so.read");
   if ("errorResponse" in auth) return auth.errorResponse;
 
@@ -97,6 +98,7 @@ export async function GET(req: NextRequest) {
       grandTotal: salesOrders.grandTotal,
       paymentTermDays: salesOrders.paymentTermDays,
       notes: salesOrders.notes,
+      statusReason: salesOrders.statusReason,
       version: salesOrders.version,
       createdAt: salesOrders.createdAt,
     })
@@ -193,7 +195,7 @@ export async function GET(req: NextRequest) {
   });
 }
 
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   const auth = await requireAuth("sales.so.write");
   if ("errorResponse" in auth) return auth.errorResponse;
 
@@ -218,12 +220,29 @@ export async function POST(req: NextRequest) {
 
   if (data.mode === "from_quotation") {
     const converted = await db.transaction(async (tx) => {
+      // Lock the quotation: two concurrent conversions must not both create an SO.
+      await tx.execute(sql`SELECT id FROM quotations WHERE id = ${data.quotationId} FOR UPDATE`);
       const [qt] = await tx
         .select()
         .from(quotations)
         .where(eq(quotations.id, data.quotationId))
         .limit(1);
       if (!qt) return null;
+      if (["ACCEPTED", "REJECTED", "EXPIRED", "CANCELED"].includes(qt.status)) {
+        throw new DomainError(
+          `Báo giá ${qt.code} đang ở trạng thái ${qt.status}, không thể chuyển thành đơn hàng.`,
+          "QT_NOT_CONVERTIBLE",
+          409
+        );
+      }
+      const todayVn = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Ho_Chi_Minh" }).format(new Date());
+      if (qt.validUntil && qt.validUntil < todayVn) {
+        throw new DomainError(
+          `Báo giá ${qt.code} đã hết hiệu lực từ ${qt.validUntil}. Vui lòng lập báo giá mới.`,
+          "QT_EXPIRED",
+          409
+        );
+      }
 
       const qtLines = await tx
         .select()
@@ -272,7 +291,12 @@ export async function POST(req: NextRequest) {
 
       await tx
         .update(quotations)
-        .set({ status: "ACCEPTED", updatedBy: auth.user.id, updatedAt: new Date() })
+        .set({
+          status: "ACCEPTED",
+          updatedBy: auth.user.id,
+          updatedAt: new Date(),
+          version: sql`${quotations.version} + 1`,
+        })
         .where(eq(quotations.id, qt.id));
 
       await writeAuditLog(tx, {
@@ -421,3 +445,6 @@ export async function POST(req: NextRequest) {
 
   return NextResponse.json({ item: created }, { status: 201 });
 }
+
+export const GET = withApi(handleGET);
+export const POST = withApi(handlePOST);

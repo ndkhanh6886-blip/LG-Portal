@@ -124,6 +124,8 @@ export const subcontractOrders = pgTable(
     index("subcontract_orders_vendor_idx").on(t.subcontractorId, t.status),
     check("subcontract_planned_pos_chk", sql`${t.plannedOutputQty} > 0`),
     check("subcontract_recv_non_neg_chk", sql`${t.receivedOutputQty} >= 0`),
+    check("subcontract_recv_lte_planned_chk", sql`${t.receivedOutputQty} <= ${t.plannedOutputQty}`),
+    check("subcontract_status_chk", sql`${t.status} IN ('DRAFT', 'APPROVED', 'MATERIAL_SENT', 'PARTIAL_RECEIVED', 'COMPLETED', 'CANCELED')`),
     check("subcontract_fee_non_neg_chk", sql`${t.unitProcessingFee} >= 0`),
   ]
 );

@@ -12,6 +12,7 @@ import {
 import { requireAuth } from "@/lib/auth/rbac";
 import { nextDocumentCode } from "@/lib/sequence";
 import { writeAuditLog } from "@/lib/audit";
+import { withApi } from "@/lib/http";
 
 const initPipelineSchema = z.object({
   partnerId: z.string().uuid(),
@@ -85,7 +86,7 @@ async function ensureStepsExist(
   return steps;
 }
 
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
   const auth = await requireAuth("sales.so.read");
   if ("errorResponse" in auth) return auth.errorResponse;
 
@@ -177,7 +178,7 @@ export async function GET(req: NextRequest) {
  * capturing target equipment/product, quantity, estimated value, customer contact & technical requirements,
  * and pre-seeding 8 structured step log records.
  */
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   const auth = await requireAuth("sales.so.write");
   if ("errorResponse" in auth) return auth.errorResponse;
 
@@ -278,3 +279,6 @@ export async function POST(req: NextRequest) {
 
   return NextResponse.json({ item: created }, { status: 201 });
 }
+
+export const GET = withApi(handleGET);
+export const POST = withApi(handlePOST);

@@ -5,6 +5,7 @@ import { db } from "@/db";
 import { legalContracts } from "@/db/schema";
 import { requireAuth } from "@/lib/auth/rbac";
 import { writeAuditLog } from "@/lib/audit";
+import { withApi } from "@/lib/http";
 
 const patchContractSchema = z.object({
   version: z.number().int().min(1),
@@ -19,7 +20,7 @@ const ACTION_STATUS: Record<string, string> = {
   terminate: "TERMINATED",
 };
 
-export async function PATCH(
+async function handlePATCH(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
@@ -68,3 +69,5 @@ export async function PATCH(
 
   return NextResponse.json({ item: updated });
 }
+
+export const PATCH = withApi(handlePATCH);

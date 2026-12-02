@@ -8,6 +8,7 @@ import { InventoryError, postWarehouseMovement } from "@/lib/inventory/ledger.se
 import { postSubcontractorMaterialMovement } from "@/lib/mrp/mrp.service";
 import { computeDebtState } from "@/lib/accounting/debt-calc";
 import { writeAuditLog } from "@/lib/audit";
+import { assertUuidParam, dateOnly, parseOrThrow, readJson, withApi } from "@/lib/http";
 
 const lgcActionSchema = z.discriminatedUnion("action", [
   z.object({
@@ -36,34 +37,19 @@ const lgcActionSchema = z.discriminatedUnion("action", [
         })
       )
       .default([]),
-    dueDate: z.string().optional().nullable(),
+    dueDate: dateOnly.optional().nullable(),
   }),
 ]);
 
-export async function POST(
+async function handlePOST(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
   const auth = await requireAuth("assembly.lsx.read");
   if ("errorResponse" in auth) return auth.errorResponse;
 
-  const { id } = await context.params;
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "Dữ liệu JSON không hợp lệ." }, { status: 400 });
-  }
-
-  const parsed = lgcActionSchema.safeParse(body);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: parsed.error.issues[0]?.message ?? "Yêu cầu gia công không hợp lệ." },
-      { status: 400 }
-    );
-  }
-
-  const data = parsed.data;
+  const id = assertUuidParam((await context.params).id, "Lệnh gia công ngoài");
+  const data = parseOrThrow(lgcActionSchema, await readJson(req), "Yêu cầu gia công không hợp lệ.");
   if (data.action === "approve" && !hasPermission(auth.user, "assembly.lsx.approve")) {
     return NextResponse.json(
       { error: "Chỉ Quản lý / BGĐ mới có quyền duyệt Lệnh gia công ngoài (LGC)." },
@@ -84,6 +70,7 @@ export async function POST(
 
   try {
     const result = await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT id FROM subcontract_orders WHERE id = ${id} FOR UPDATE`);
       const [lgc] = await tx
         .select()
         .from(subcontractOrders)
@@ -92,8 +79,22 @@ export async function POST(
       if (!lgc) {
         throw new InventoryError("Không tìm thấy Lệnh gia công ngoài.", "NOT_FOUND", 404);
       }
+      if (lgc.version !== data.version) {
+        throw new InventoryError("LGC vừa bị cập nhật (409 Conflict).", "VERSION_CONFLICT", 409);
+      }
+      const bomLines = await tx
+        .select()
+        .from(subcontractOrderMaterials)
+        .where(eq(subcontractOrderMaterials.subcontractOrderId, lgc.id));
 
       if (data.action === "approve") {
+        if (lgc.status !== "DRAFT") {
+          throw new InventoryError(
+            `Chỉ duyệt được LGC ở trạng thái Nháp (hiện tại: ${lgc.status}).`,
+            "INVALID_STATE_TRANSITION",
+            409
+          );
+        }
         const [u] = await tx
           .update(subcontractOrders)
           .set({
@@ -107,12 +108,27 @@ export async function POST(
           .where(and(eq(subcontractOrders.id, id), eq(subcontractOrders.version, data.version)))
           .returning();
         if (!u) throw new InventoryError("LGC vừa bị cập nhật (409 Conflict).", "VERSION_CONFLICT", 409);
+        await writeAuditLog(tx, {
+          actorId: auth.user.id,
+          action: "SUBCONTRACT_APPROVE",
+          entityType: "SUBCONTRACT_ORDER",
+          entityId: lgc.id,
+          beforeJson: { status: lgc.status },
+          afterJson: { status: u.status },
+        });
         return u;
       }
 
       if (data.action === "send_material") {
         if (!["APPROVED", "MATERIAL_SENT", "PARTIAL_RECEIVED"].includes(lgc.status)) {
           throw new InventoryError("Lệnh gia công chưa được Quản lý duyệt.", "NOT_APPROVED", 400);
+        }
+        if (!bomLines.some((b) => b.materialProductId === data.materialProductId)) {
+          throw new InventoryError(
+            `Vật tư gửi không nằm trong định mức phôi của ${lgc.code}.`,
+            "MATERIAL_NOT_IN_ORDER",
+            400
+          );
         }
 
         // Deduct from Central Warehouse AND add to Subcontractor Material Ledger atomically
@@ -174,6 +190,23 @@ export async function POST(
       // receive_output: IQC passed output -> add to Central Warehouse, deduct consumed/scrap from subcontractor, record AP debt for PROCESSING FEE ONLY
       if (!["APPROVED", "MATERIAL_SENT", "PARTIAL_RECEIVED"].includes(lgc.status)) {
         throw new InventoryError("Trạng thái LGC không hợp lệ để nhận hàng.", "INVALID_STATE", 400);
+      }
+      const remainingOutput = Number(lgc.plannedOutputQty) - Number(lgc.receivedOutputQty);
+      if (data.receivedQty > remainingOutput + 0.0001) {
+        throw new InventoryError(
+          `Chặn nhận vượt số lượng gia công kế hoạch (còn lại ${Number(remainingOutput.toFixed(4))}).`,
+          "OVER_RECEIPT_BLOCKED",
+          400
+        );
+      }
+      for (const cm of data.consumedMaterials) {
+        if (!bomLines.some((b) => b.materialProductId === cm.materialProductId)) {
+          throw new InventoryError(
+            `Vật tư tiêu hao khai báo không nằm trong định mức phôi của ${lgc.code}.`,
+            "MATERIAL_NOT_IN_ORDER",
+            400
+          );
+        }
       }
 
       // 1. Add machined/subcontracted output to Central Warehouse
@@ -260,6 +293,7 @@ export async function POST(
           .limit(1);
 
         if (existingDebt) {
+          await tx.execute(sql`SELECT id FROM debt_ledgers WHERE id = ${existingDebt.id} FOR UPDATE`);
           const calc = computeDebtState({
             totalObligation: totalProcessingFee,
             paidAmount: Number(existingDebt.paidAmount),
@@ -271,7 +305,12 @@ export async function POST(
               totalObligation: totalProcessingFee.toFixed(2),
               paymentStatus: calc.paymentStatus,
               overdueStatus: calc.overdueStatus,
+              // A larger obligation re-opens a ledger that had been settled at the previous amount.
+              isFinanciallyClosed: calc.remainingAmount === 0,
+              closedBy: calc.remainingAmount === 0 ? existingDebt.closedBy : null,
+              closedAt: calc.remainingAmount === 0 ? existingDebt.closedAt : null,
               updatedAt: new Date(),
+              version: sql`${debtLedgers.version} + 1`,
             })
             .where(eq(debtLedgers.id, existingDebt.id));
         } else {
@@ -313,3 +352,5 @@ export async function POST(
     throw err;
   }
 }
+
+export const POST = withApi(handlePOST);

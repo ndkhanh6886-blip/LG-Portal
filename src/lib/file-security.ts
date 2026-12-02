@@ -3,21 +3,46 @@ import path from "node:path";
 import fs from "node:fs/promises";
 import { env } from "@/lib/env";
 
-const ALLOWED_MIME_EXT: Record<string, { ext: string; magic?: number[] }> = {
-  "application/pdf": { ext: "pdf", magic: [0x25, 0x50, 0x44, 0x46] }, // %PDF
-  "image/png": { ext: "png", magic: [0x89, 0x50, 0x4e, 0x47] },
-  "image/jpeg": { ext: "jpg", magic: [0xff, 0xd8, 0xff] },
-  "image/webp": { ext: "webp" },
+interface MimeSpec {
+  ext: string;
+  /** Byte signatures that must appear at the given offset. */
+  magic?: Array<{ offset: number; bytes: number[] }>;
+  /** Extra content check for formats without a fixed signature. */
+  contentCheck?: (buffer: Buffer) => boolean;
+}
+
+const ascii = (s: string) => Array.from(s).map((c) => c.charCodeAt(0));
+
+function looksLikeXml(buffer: Buffer): boolean {
+  let text = buffer.subarray(0, 512).toString("utf8");
+  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+  text = text.trimStart();
+  if (!text.startsWith("<")) return false;
+  // Reject DTD/entity declarations (XXE / billion-laughs payloads) anywhere in the document.
+  return !/<!DOCTYPE|<!ENTITY/i.test(buffer.toString("utf8"));
+}
+
+const ALLOWED_MIME_EXT: Record<string, MimeSpec> = {
+  "application/pdf": { ext: "pdf", magic: [{ offset: 0, bytes: ascii("%PDF") }] },
+  "image/png": { ext: "png", magic: [{ offset: 0, bytes: [0x89, 0x50, 0x4e, 0x47] }] },
+  "image/jpeg": { ext: "jpg", magic: [{ offset: 0, bytes: [0xff, 0xd8, 0xff] }] },
+  "image/webp": {
+    ext: "webp",
+    magic: [
+      { offset: 0, bytes: ascii("RIFF") },
+      { offset: 8, bytes: ascii("WEBP") },
+    ],
+  },
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
     ext: "xlsx",
-    magic: [0x50, 0x4b, 0x03, 0x04],
+    magic: [{ offset: 0, bytes: [0x50, 0x4b, 0x03, 0x04] }],
   },
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document": {
     ext: "docx",
-    magic: [0x50, 0x4b, 0x03, 0x04],
+    magic: [{ offset: 0, bytes: [0x50, 0x4b, 0x03, 0x04] }],
   },
-  "application/xml": { ext: "xml" },
-  "text/xml": { ext: "xml" },
+  "application/xml": { ext: "xml", contentCheck: looksLikeXml },
+  "text/xml": { ext: "xml", contentCheck: looksLikeXml },
 };
 
 export function sanitizeOriginalFileName(name: string): string {
@@ -50,15 +75,18 @@ export function validateFileBuffer(
   if (!spec) {
     return { ok: false, error: `Định dạng file không được hỗ trợ (${mimeType}).` };
   }
-  if (spec.magic) {
-    for (let i = 0; i < spec.magic.length; i++) {
-      if (buffer[i] !== spec.magic[i]) {
+  for (const sig of spec.magic ?? []) {
+    for (let i = 0; i < sig.bytes.length; i++) {
+      if (buffer[sig.offset + i] !== sig.bytes[i]) {
         return {
           ok: false,
           error: "Nội dung file không khớp với định dạng khai báo (magic bytes mismatch).",
         };
       }
     }
+  }
+  if (spec.contentCheck && !spec.contentCheck(buffer)) {
+    return { ok: false, error: "Nội dung file không hợp lệ hoặc chứa khai báo DTD/ENTITY bị cấm." };
   }
   return { ok: true, ext: spec.ext };
 }
@@ -90,4 +118,9 @@ export async function savePrivateFile(storageKey: string, buffer: Buffer): Promi
 export async function readPrivateFile(storageKey: string): Promise<Buffer> {
   const fullPath = resolvePrivateFilePath(storageKey);
   return fs.readFile(fullPath);
+}
+
+export async function deletePrivateFile(storageKey: string): Promise<void> {
+  const fullPath = resolvePrivateFilePath(storageKey);
+  await fs.rm(fullPath, { force: true });
 }

@@ -2,9 +2,40 @@ import { NextResponse } from "next/server";
 import { getCurrentUser, type AuthenticatedUser } from "./session";
 import { writeAuditLog } from "@/lib/audit";
 import { db } from "@/db";
+import { DomainError } from "@/lib/http";
 
 export function hasPermission(user: AuthenticatedUser, permissionCode: string): boolean {
   return user.isAdmin || user.permissions.has(permissionCode);
+}
+
+export function hasAnyPermission(user: AuthenticatedUser, permissionCodes: string[]): boolean {
+  return permissionCodes.some((p) => hasPermission(user, p));
+}
+
+/**
+ * Throws 403 (and writes an ACCESS_DENIED audit row) unless the user holds at least one of the
+ * given permissions. Use for per-action checks inside handlers that serve several actions.
+ */
+export async function assertAnyPermission(
+  user: AuthenticatedUser,
+  permissionCodes: string[],
+  message = "Bạn không có quyền thực hiện thao tác này.",
+  meta?: { entityType?: string; entityId?: string }
+): Promise<void> {
+  if (hasAnyPermission(user, permissionCodes)) return;
+  await writeAuditLog(db, {
+    actorId: user.id,
+    action: "ACCESS_DENIED",
+    entityType: meta?.entityType ?? "PERMISSION",
+    entityId: meta?.entityId ?? permissionCodes.join("|"),
+    reason: `Missing any of: ${permissionCodes.join(", ")}`,
+  });
+  throw new DomainError(message, "FORBIDDEN", 403);
+}
+
+/** Department codes whose data the user may operate on (BOD/Admin see every department). */
+export function canActForDepartment(user: AuthenticatedUser, departmentId: string): boolean {
+  return user.isAdmin || user.departmentCodes.has("BOD") || user.departmentIds.has(departmentId);
 }
 
 export function canAccessFileAttachment(
@@ -36,7 +67,13 @@ export function canAccessFileAttachment(
 
 export async function requireAuth(
   permissionCode?: string,
-  meta?: { entityType?: string; entityId?: string; ipAddress?: string | null }
+  meta?: {
+    entityType?: string;
+    entityId?: string;
+    ipAddress?: string | null;
+    /** Only the change-password endpoint may be used while a password change is pending. */
+    allowPendingPasswordChange?: boolean;
+  }
 ): Promise<{ user: AuthenticatedUser } | { errorResponse: NextResponse }> {
   const user = await getCurrentUser();
   if (!user) {
@@ -44,6 +81,18 @@ export async function requireAuth(
       errorResponse: NextResponse.json(
         { error: "Phiên đăng nhập đã hết hạn hoặc chưa đăng nhập.", code: "UNAUTHORIZED" },
         { status: 401 }
+      ),
+    };
+  }
+
+  if (user.mustChangePassword && !meta?.allowPendingPasswordChange) {
+    return {
+      errorResponse: NextResponse.json(
+        {
+          error: "Bạn phải đổi mật khẩu tạm trước khi sử dụng hệ thống.",
+          code: "PASSWORD_CHANGE_REQUIRED",
+        },
+        { status: 403 }
       ),
     };
   }

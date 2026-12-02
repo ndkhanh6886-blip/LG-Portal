@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import { firstHttpError, safeJson } from "@/lib/client/api";
 import {
   Plus,
   RefreshCw,
@@ -206,28 +207,30 @@ export function AssemblyModule() {
   const [lgcOutProdId, setLgcOutProdId] = useState("");
   const [lgcMatProdId, setLgcMatProdId] = useState("");
   const [lgcQty, setLgcQty] = useState("5");
-  const [lgcFee, setLgcFee] = useState("500000");
+  const [lgcFee, setLgcFee] = useState("");
 
   const loadAll = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
       const [pRes, lRes, sRes, oRes, bRes, lgcRes] = await Promise.all([
-        fetch("/api/catalog/products?pageSize=100"),
+        fetch("/api/catalog/products?lookup=1"),
         fetch("/api/catalog/locations"),
-        fetch("/api/catalog/partners?partnerType=SUPPLIER&pageSize=100"),
+        fetch("/api/catalog/partners?partnerType=SUPPLIER&lookup=1"),
         fetch("/api/production/orders?pageSize=30"),
         fetch("/api/mrp/boms"),
         fetch("/api/subcontract/orders"),
       ]);
+      const httpWarning = firstHttpError(pRes, lRes, sRes, oRes, bRes, lgcRes);
       const [pData, lData, sData, oData, bData, lgcData] = await Promise.all([
-        pRes.json(),
-        lRes.json(),
-        sRes.json(),
-        oRes.json(),
-        bRes.json(),
-        lgcRes.json(),
+        safeJson(pRes),
+        safeJson(lRes),
+        safeJson(sRes),
+        safeJson(oRes),
+        safeJson(bRes),
+        safeJson(lgcRes),
       ]);
+      if (httpWarning) setError(httpWarning);
       const prodItems = (pData.items ?? []) as ProductRow[];
       setProducts(prodItems);
       setLocations(lData.locations ?? []);

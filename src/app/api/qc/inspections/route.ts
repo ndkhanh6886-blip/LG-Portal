@@ -1,11 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   productionOrders,
   products,
   qcProtocolParameters,
+  qcTestProtocols,
   qcRecordMeasurements,
   qcRecords,
 } from "@/db/schema";
@@ -13,6 +14,7 @@ import { requireAuth } from "@/lib/auth/rbac";
 import { nextDocumentCode } from "@/lib/sequence";
 import { writeAuditLog } from "@/lib/audit";
 import { gradeMeasurement } from "@/lib/qc/grading";
+import { DomainError, parseOrThrow, readJson, withApi } from "@/lib/http";
 
 const measurementInputSchema = z.object({
   parameterId: z.string().uuid(),
@@ -22,10 +24,10 @@ const measurementInputSchema = z.object({
 
 const createQcSchema = z.object({
   productionOrderId: z.string().uuid(),
-  hwStatus: z.enum(["PENDING", "PASS", "FAIL"]).default("PASS"),
-  swStatus: z.enum(["PENDING", "PASS", "FAIL"]).default("PASS"),
-  perfStatus: z.enum(["PENDING", "PASS", "FAIL"]).default("PASS"),
-  inspectedQty: z.coerce.number().positive(),
+  hwStatus: z.enum(["PENDING", "PASS", "FAIL"]).default("PENDING"),
+  swStatus: z.enum(["PENDING", "PASS", "FAIL"]).default("PENDING"),
+  perfStatus: z.enum(["PENDING", "PASS", "FAIL"]).default("PENDING"),
+  inspectedQty: z.coerce.number().positive().max(1e6),
   passedQty: z.coerce.number().min(0),
   failedQty: z.coerce.number().min(0),
   serialList: z.array(z.string().trim().min(1)).default([]),
@@ -33,7 +35,7 @@ const createQcSchema = z.object({
   notes: z.string().optional().nullable(),
 });
 
-export async function GET(req: NextRequest) {
+async function handleGET(req: NextRequest) {
   const auth = await requireAuth("qc.inspection.read");
   if ("errorResponse" in auth) return auth.errorResponse;
 
@@ -99,31 +101,13 @@ export async function GET(req: NextRequest) {
   });
 }
 
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   const auth = await requireAuth("qc.inspection.write");
   if ("errorResponse" in auth) return auth.errorResponse;
 
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "Dữ liệu JSON không hợp lệ." }, { status: 400 });
-  }
-
-  const parsed = createQcSchema.safeParse(body);
-  if (!parsed.success) {
-    return NextResponse.json(
-      { error: parsed.error.issues[0]?.message ?? "Dữ liệu hồ sơ QC không hợp lệ." },
-      { status: 400 }
-    );
-  }
-
-  const data = parsed.data;
+  const data = parseOrThrow(createQcSchema, await readJson(req), "Dữ liệu hồ sơ QC không hợp lệ.");
   if (data.passedQty + data.failedQty > data.inspectedQty) {
-    return NextResponse.json(
-      { error: "Tổng số lượng Đạt + Không đạt không được vượt số lượng kiểm tra." },
-      { status: 400 }
-    );
+    throw new DomainError("Tổng số lượng Đạt + Không đạt không được vượt số lượng kiểm tra.", "QTY_MISMATCH", 400);
   }
 
   const [lsx] = await db
@@ -131,15 +115,50 @@ export async function POST(req: NextRequest) {
     .from(productionOrders)
     .where(eq(productionOrders.id, data.productionOrderId))
     .limit(1);
-
-  if (!lsx) {
-    return NextResponse.json({ error: "Không tìm thấy Lệnh sản xuất." }, { status: 404 });
-  }
+  if (!lsx) throw new DomainError("Không tìm thấy Lệnh sản xuất.", "NOT_FOUND", 404);
   if (!["ASSEMBLED", "IN_QC", "PARTIAL_STOCKED"].includes(lsx.stageStatus)) {
-    return NextResponse.json(
-      { error: `LSX ${lsx.code} chưa hoàn chỉnh lắp ráp (trạng thái hiện tại: ${lsx.stageStatus}).` },
-      { status: 400 }
+    throw new DomainError(
+      `LSX ${lsx.code} chưa hoàn chỉnh lắp ráp (trạng thái hiện tại: ${lsx.stageStatus}).`,
+      "LSX_NOT_READY_FOR_QC",
+      400
     );
+  }
+
+  // Device-specific protocol: when an active protocol exists, every parameter must be measured
+  // and no foreign parameter may be submitted (no partial / fabricated inspection records).
+  const [protocol] = await db
+    .select({ id: qcTestProtocols.id, code: qcTestProtocols.protocolCode })
+    .from(qcTestProtocols)
+    .where(and(eq(qcTestProtocols.productId, lsx.productId), eq(qcTestProtocols.isActive, true)))
+    .limit(1);
+  if (protocol) {
+    const protoParams = await db
+      .select({ id: qcProtocolParameters.id, name: qcProtocolParameters.parameterName })
+      .from(qcProtocolParameters)
+      .where(eq(qcProtocolParameters.protocolId, protocol.id));
+    const allowed = new Set(protoParams.map((p) => p.id));
+    const submitted = new Set(data.measurements.map((m) => m.parameterId));
+    if (submitted.size !== data.measurements.length) {
+      throw new DomainError("Mỗi thông số chỉ được nhập 1 kết quả đo.", "DUPLICATE_MEASUREMENT", 400);
+    }
+    const foreign = data.measurements.find((m) => !allowed.has(m.parameterId));
+    if (foreign) {
+      throw new DomainError(
+        `Thông số đo không thuộc protocol ${protocol.code} của sản phẩm.`,
+        "PARAMETER_NOT_IN_PROTOCOL",
+        400
+      );
+    }
+    const missing = protoParams.filter((p) => !submitted.has(p.id));
+    if (missing.length > 0) {
+      throw new DomainError(
+        `Chưa đo đủ thông số theo protocol ${protocol.code}: thiếu ${missing.map((m) => m.name).slice(0, 5).join(", ")}${missing.length > 5 ? "…" : ""}.`,
+        "MEASUREMENTS_INCOMPLETE",
+        400
+      );
+    }
+  } else if (data.measurements.length > 0) {
+    throw new DomainError("Sản phẩm chưa có protocol QC hiệu lực, không thể nhập kết quả đo theo thông số.", "NO_ACTIVE_PROTOCOL", 400);
   }
 
   // Server-side auto-grading against device-specific QC protocol parameters
@@ -169,7 +188,7 @@ export async function POST(req: NextRequest) {
 
     for (const m of data.measurements) {
       const p = paramMap.get(m.parameterId);
-      if (!p) continue;
+      if (!p) throw new DomainError("Thông số đo không tồn tại.", "PARAMETER_NOT_FOUND", 400);
       const g = gradeMeasurement(p, m.measuredValue);
       gradedMeasurements.push({
         parameterId: p.id,
@@ -201,6 +220,20 @@ export async function POST(req: NextRequest) {
   const overallResult = allPass ? "PASSED" : effectiveFailed > 0 || criticalFailed ? "FAILED" : "PENDING";
 
   const created = await db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT id FROM production_orders WHERE id = ${lsx.id} FOR UPDATE`);
+    const [prevPassed] = await tx
+      .select({ total: sql<string>`COALESCE(SUM(${qcRecords.passedQty}), 0)` })
+      .from(qcRecords)
+      .where(eq(qcRecords.productionOrderId, lsx.id));
+    const cumulativePassed = Number(prevPassed?.total ?? 0) + effectivePassed;
+    if (cumulativePassed > Number(lsx.plannedQty) + 0.0001) {
+      throw new DomainError(
+        `Tổng số lượng Đạt lũy kế (${cumulativePassed}) vượt số lượng kế hoạch LSX ${lsx.code} (${Number(lsx.plannedQty)}).`,
+        "QC_PASSED_EXCEEDS_PLANNED",
+        400
+      );
+    }
+
     const code = await nextDocumentCode(tx, "QC");
     const [qc] = await tx
       .insert(qcRecords)
@@ -237,7 +270,12 @@ export async function POST(req: NextRequest) {
 
     await tx
       .update(productionOrders)
-      .set({ stageStatus: "IN_QC", updatedAt: new Date(), updatedBy: auth.user.id })
+      .set({
+        stageStatus: lsx.stageStatus === "PARTIAL_STOCKED" ? "PARTIAL_STOCKED" : "IN_QC",
+        updatedAt: new Date(),
+        updatedBy: auth.user.id,
+        version: sql`${productionOrders.version} + 1`,
+      })
       .where(eq(productionOrders.id, lsx.id));
 
     await writeAuditLog(tx, {
@@ -257,3 +295,6 @@ export async function POST(req: NextRequest) {
 
   return NextResponse.json({ item: created, measurements: gradedMeasurements }, { status: 201 });
 }
+
+export const GET = withApi(handleGET);
+export const POST = withApi(handlePOST);

@@ -13,6 +13,7 @@ import { requireAuth } from "@/lib/auth/rbac";
 import { nextDocumentCode } from "@/lib/sequence";
 import { normalizeCode } from "@/lib/text";
 import { writeAuditLog } from "@/lib/audit";
+import { withApi } from "@/lib/http";
 
 const createRmaQcSchema = z.object({
   salesOrderId: z.string().uuid(),
@@ -29,7 +30,7 @@ const createRmaQcSchema = z.object({
   notes: z.string().optional().nullable(),
 });
 
-export async function GET() {
+async function handleGET() {
   const auth = await requireAuth("qc.inspection.read");
   if ("errorResponse" in auth) return auth.errorResponse;
 
@@ -66,7 +67,7 @@ export async function GET() {
  * When decision === 'RESTOCK_APPROVED' and passedForRestockQty > 0, optionally creates a pending
  * CUSTOMER_RMA Goods Receipt (PN) so Warehouse can confirm and accumulate directly into central stock.
  */
-export async function POST(req: NextRequest) {
+async function handlePOST(req: NextRequest) {
   const auth = await requireAuth("qc.inspection.write");
   if ("errorResponse" in auth) return auth.errorResponse;
 
@@ -171,3 +172,6 @@ export async function POST(req: NextRequest) {
 
   return NextResponse.json(result, { status: 201 });
 }
+
+export const GET = withApi(handleGET);
+export const POST = withApi(handlePOST);

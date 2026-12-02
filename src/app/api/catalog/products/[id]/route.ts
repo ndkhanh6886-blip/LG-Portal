@@ -6,6 +6,7 @@ import { products } from "@/db/schema";
 import { requireAuth } from "@/lib/auth/rbac";
 import { removeVietnameseTones } from "@/lib/text";
 import { writeAuditLog } from "@/lib/audit";
+import { withApi } from "@/lib/http";
 
 const patchProductSchema = z.object({
   version: z.number().int().min(1, "Thiếu version để chống ghi đè dữ liệu cũ."),
@@ -21,7 +22,7 @@ const patchProductSchema = z.object({
   standardAccessories: z.string().optional().nullable(),
 });
 
-export async function PATCH(
+async function handlePATCH(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
@@ -104,3 +105,5 @@ export async function PATCH(
 
   return NextResponse.json({ item: updated });
 }
+
+export const PATCH = withApi(handlePATCH);

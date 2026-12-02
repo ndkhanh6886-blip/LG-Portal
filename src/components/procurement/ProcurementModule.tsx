@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import { firstHttpError, safeJson } from "@/lib/client/api";
 import {
   Copy,
   Download,
@@ -51,6 +52,7 @@ interface PrRow {
   dueDate: string | null;
   status: string;
   notes: string | null;
+  statusReason?: string | null;
   version: number;
   items: PrLineItem[];
 }
@@ -64,6 +66,7 @@ interface PoRow {
   status: string;
   grandTotal: string;
   version: number;
+  statusReason?: string | null;
   items: Array<{ sku: string; productName: string; quantity: string; unitPrice?: string }>;
 }
 
@@ -118,19 +121,21 @@ export function ProcurementModule() {
     setError(null);
     try {
       const [sRes, lRes, pRes, prRes, poRes] = await Promise.all([
-        fetch("/api/catalog/partners?partnerType=SUPPLIER&pageSize=100"),
+        fetch("/api/catalog/partners?partnerType=SUPPLIER&lookup=1"),
         fetch("/api/catalog/locations"),
-        fetch("/api/catalog/products?pageSize=100"),
+        fetch("/api/catalog/products?lookup=1"),
         fetch("/api/procurement/requests?pageSize=30"),
         fetch("/api/procurement/orders?pageSize=30"),
       ]);
+      const httpWarning = firstHttpError(sRes, lRes, pRes, prRes, poRes);
       const [sData, lData, pData, prData, poData] = await Promise.all([
-        sRes.json(),
-        lRes.json(),
-        pRes.json(),
-        prRes.json(),
-        poRes.json(),
+        safeJson(sRes),
+        safeJson(lRes),
+        safeJson(pRes),
+        safeJson(prRes),
+        safeJson(poRes),
       ]);
+      if (httpWarning) setError(httpWarning);
       const prodItems: ProductRow[] = pData.items ?? [];
       setSuppliers(sData.items ?? []);
       setDepartments(lData.departments ?? []);
@@ -411,8 +416,8 @@ export function ProcurementModule() {
                       >
                         {pr.status}
                       </span>
-                      {pr.status === "REJECTED" && pr.notes && (
-                        <div className="mt-0.5 text-[10px] text-red-700">Lý do: {pr.notes}</div>
+                      {(pr.status === "REJECTED" || pr.status === "CANCELED") && (pr.statusReason || pr.notes) && (
+                        <div className="mt-0.5 text-[10px] text-red-700">Lý do: {pr.statusReason || pr.notes}</div>
                       )}
                     </td>
                     <td className="px-3 py-2 text-right">
@@ -452,6 +457,42 @@ export function ProcurementModule() {
                               <XCircle className="h-3 w-3" /> Từ chối
                             </button>
                           </>
+                        )}
+                        {(pr.status === "DRAFT" || pr.status === "REJECTED") && (
+                          <button
+                            type="button"
+                            disabled={submitting}
+                            onClick={() =>
+                              void apiAction(
+                                `/api/procurement/requests/${pr.id}`,
+                                "PATCH",
+                                { action: "submit", version: pr.version },
+                                `Đã gửi duyệt ${pr.code}.`
+                              )
+                            }
+                            className="rounded border border-[#dce3d5] px-2 py-0.5 text-[11px] font-semibold text-[#3e5629] hover:bg-[#f4f7f1]"
+                          >
+                            Gửi duyệt
+                          </button>
+                        )}
+                        {["DRAFT", "SUBMITTED", "APPROVED", "REJECTED"].includes(pr.status) && (
+                          <button
+                            type="button"
+                            disabled={submitting}
+                            onClick={() => {
+                              const reason = window.prompt(`Nhập lý do hủy ${pr.code}:`);
+                              if (!reason || reason.trim().length < 3) return;
+                              void apiAction(
+                                `/api/procurement/requests/${pr.id}`,
+                                "PATCH",
+                                { action: "cancel", version: pr.version, reason: reason.trim() },
+                                `Đã hủy ${pr.code}.`
+                              );
+                            }}
+                            className="rounded border border-red-200 px-2 py-0.5 text-[11px] text-red-700 hover:bg-red-50"
+                          >
+                            Hủy
+                          </button>
                         )}
                         {pr.status === "APPROVED" && (
                           <button
@@ -672,13 +713,54 @@ export function ProcurementModule() {
                         {po.expectedDeliveryDate && ` • Dự kiến giao: ${po.expectedDeliveryDate}`}
                       </div>
                     </td>
-                    <td className="px-3 py-2 font-semibold text-[#3e5629]">{po.status}</td>
+                    <td className="px-3 py-2 font-semibold text-[#3e5629]">
+                      {po.status}
+                      {po.status === "CANCELED" && po.statusReason && (
+                        <div className="text-[10px] font-normal text-red-700">Lý do: {po.statusReason}</div>
+                      )}
+                    </td>
                     <td className="px-3 py-2 text-right font-mono font-semibold">
                       {Number(po.grandTotal).toLocaleString("vi-VN")} đ
                     </td>
                     <td className="px-3 py-2 text-right">
                       <div className="inline-flex gap-1.5">
                         {po.status === "DRAFT" && (
+                          <button
+                            type="button"
+                            disabled={submitting}
+                            onClick={() =>
+                              void apiAction(
+                                `/api/procurement/orders/${po.id}`,
+                                "PATCH",
+                                { action: "approve", version: po.version },
+                                `Đã duyệt ${po.code}.`
+                              )
+                            }
+                            className="rounded bg-[#3e5629] px-2 py-0.5 text-[11px] font-semibold text-white"
+                          >
+                            Duyệt PO
+                          </button>
+                        )}
+                        {["DRAFT", "APPROVED", "ORDERED"].includes(po.status) && (
+                          <button
+                            type="button"
+                            disabled={submitting}
+                            onClick={() => {
+                              const reason = window.prompt(`Nhập lý do hủy ${po.code}:`);
+                              if (!reason || reason.trim().length < 3) return;
+                              void apiAction(
+                                `/api/procurement/orders/${po.id}`,
+                                "PATCH",
+                                { action: "cancel", version: po.version, reason: reason.trim() },
+                                `Đã hủy ${po.code}.`
+                              );
+                            }}
+                            className="rounded border border-red-200 px-2 py-0.5 text-[11px] text-red-700 hover:bg-red-50"
+                          >
+                            Hủy
+                          </button>
+                        )}
+                        {(po.status === "DRAFT" || po.status === "APPROVED") && (
                           <button
                             type="button"
                             disabled={submitting}

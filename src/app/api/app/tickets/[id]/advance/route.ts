@@ -5,6 +5,7 @@ import { db } from "@/db";
 import { appTickets, appTicketSteps, fileAttachments } from "@/db/schema";
 import { hasPermission, requireAuth } from "@/lib/auth/rbac";
 import { writeAuditLog } from "@/lib/audit";
+import { assertUuidParam, withApi } from "@/lib/http";
 
 const advanceSchema = z.object({
   version: z.number().int().min(1),
@@ -30,14 +31,14 @@ const STEP_STATUS: Record<number, string> = {
  * - Supports REJECT_TO_PREVIOUS at Gate Review (Step 3 -> rolls back to Step 2 with reason).
  * - Enforces mandatory evidence file upload on Step 4 (Field Handover/Execution) & Step 5 (Final Report).
  */
-export async function POST(
+async function handlePOST(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
   const auth = await requireAuth("app.ticket.read");
   if ("errorResponse" in auth) return auth.errorResponse;
 
-  const { id } = await context.params;
+  const id = assertUuidParam((await context.params).id, "phiếu Application");
   let body: unknown;
   try {
     body = await req.json();
@@ -119,6 +120,16 @@ export async function POST(
   }
 
   const nextStep = ticket.currentStep + 1;
+  // Step 6 (customer care / closing) and any future step: proposer, APP engineer or manager only.
+  if (
+    ![2, 3, 4, 5].includes(nextStep) &&
+    !["app.ticket.execute", "app.ticket.propose", "app.ticket.approve"].some((p) => hasPermission(auth.user, p))
+  ) {
+    return NextResponse.json(
+      { error: `Bước ${nextStep} yêu cầu quyền thực hiện phiếu Application.`, code: "FORBIDDEN" },
+      { status: 403 }
+    );
+  }
   if (nextStep === 3 && !hasPermission(auth.user, "app.ticket.approve")) {
     return NextResponse.json(
       { error: "Bước 3 (Duyệt kế hoạch Demo / Xử lý sự cố) yêu cầu quyền Quản lý / BGĐ." },
@@ -138,6 +149,13 @@ export async function POST(
     .where(and(eq(appTicketSteps.ticketId, id), eq(appTicketSteps.stepNo, nextStep)))
     .limit(1);
 
+  if (STEPS_REQUIRING_EVIDENCE_FILE.has(nextStep) && !stepRow) {
+    // Fail closed: an evidence gate without its step record can never be passed.
+    return NextResponse.json(
+      { error: `Thiếu bản ghi Bước ${nextStep} của phiếu; không thể xác minh bằng chứng.`, code: "APP_STEP_RECORD_MISSING" },
+      { status: 409 }
+    );
+  }
   if (STEPS_REQUIRING_EVIDENCE_FILE.has(nextStep) && stepRow) {
     const files = await db
       .select({ id: fileAttachments.id })
@@ -210,3 +228,5 @@ export async function POST(
 
   return NextResponse.json({ item: updated });
 }
+
+export const POST = withApi(handlePOST);

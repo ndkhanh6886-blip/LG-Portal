@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import bcrypt from "bcryptjs";
 import { cookies } from "next/headers";
-import { and, eq, gt, isNull } from "drizzle-orm";
+import { and, eq, gt, isNull, ne } from "drizzle-orm";
 import { db } from "@/db";
 import {
   departments,
@@ -37,6 +37,8 @@ export interface AuthenticatedUser {
   departmentIds: Set<string>;
   departmentCodes: Set<string>;
   isAdmin: boolean;
+  /** True after bootstrap / admin reset: every business API is blocked until the password is changed. */
+  mustChangePassword: boolean;
 }
 
 export function hashSessionToken(rawToken: string): string {
@@ -49,6 +51,37 @@ export async function hashPassword(plain: string): Promise<string> {
 
 export async function verifyPassword(plain: string, hash: string): Promise<boolean> {
   return bcrypt.compare(plain, hash);
+}
+
+/** Pre-computed bcrypt hash used to equalise login timing when the username does not exist. */
+const DUMMY_HASH = "$2b$12$w7k/3q9MsxqpEhPJ2sAud.44gS6qIc4ml5h1C5Ea4ce3PynWTM4wi";
+export async function burnPasswordCheck(plain: string): Promise<void> {
+  await bcrypt.compare(plain, DUMMY_HASH).catch(() => false);
+}
+
+/**
+ * Password policy: >= 10 chars, at least one letter and one digit, not containing the username.
+ * Returns an error message or null when valid.
+ */
+export function validatePasswordPolicy(password: string, username?: string): string | null {
+  if (password.length < 10) return "Mật khẩu phải có tối thiểu 10 ký tự.";
+  if (password.length > 128) return "Mật khẩu tối đa 128 ký tự.";
+  if (!/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) {
+    return "Mật khẩu phải chứa cả chữ cái và chữ số.";
+  }
+  if (username && password.toLowerCase().includes(username.toLowerCase())) {
+    return "Mật khẩu không được chứa tên đăng nhập.";
+  }
+  return null;
+}
+
+/** Revokes every active session of a user (optionally keeping the current one). */
+export async function revokeAllSessionsForUser(userId: string, exceptRawToken?: string): Promise<void> {
+  const conditions = [eq(userSessions.userId, userId), isNull(userSessions.revokedAt)];
+  if (exceptRawToken) {
+    conditions.push(ne(userSessions.tokenHash, hashSessionToken(exceptRawToken)));
+  }
+  await db.update(userSessions).set({ revokedAt: new Date() }).where(and(...conditions));
 }
 
 export async function createSession(params: {
@@ -89,6 +122,7 @@ export async function loadAuthenticatedUserById(
       email: users.email,
       fullName: users.fullName,
       isActive: users.isActive,
+      mustChangePassword: users.mustChangePassword,
     })
     .from(users)
     .where(eq(users.id, userId))
@@ -143,6 +177,7 @@ export async function loadAuthenticatedUserById(
     departmentIds,
     departmentCodes,
     isAdmin,
+    mustChangePassword: userRow.mustChangePassword,
   };
 }
 
