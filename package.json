@@ -6,6 +6,7 @@
     "dev": "next dev -p 3010",
     "build": "next build",
     "start": "next start -p 3010 --keepAliveTimeout 100000",
+    "start:render": "next start -H 0.0.0.0 -p ${PORT:-10000} --keepAliveTimeout 100000",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
     "db:generate": "drizzle-kit generate",
