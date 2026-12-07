@@ -11,6 +11,9 @@ export const pool =
   globalThis.__locgiangPool ??
   new Pool({
     connectionString: env.DATABASE_URL,
+    ssl: /render\.com|sslmode=require/i.test(env.DATABASE_URL)
+      ? { rejectUnauthorized: false }
+      : undefined,
     max: 20,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 10_000,

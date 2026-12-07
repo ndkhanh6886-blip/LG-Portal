@@ -12,7 +12,7 @@ services:
     region: singapore
     plan: free
     branch: main
-    buildCommand: npm install && npm run build
+    buildCommand: npm install --include=dev && npm run build
     startCommand: npm run db:migrate && npm run db:bootstrap && npm run start:render
     healthCheckPath: /login
     envVars:
